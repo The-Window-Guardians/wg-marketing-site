@@ -602,7 +602,8 @@ details.jobgroup.done>summary{background:var(--green-soft)}
 .viewtog{display:inline-flex;border:1px solid var(--line2);border-radius:9px;overflow:hidden;flex:0 0 auto}
 .viewtog button{border:none;background:var(--card);padding:7px 12px;font-size:13px;font-weight:700;color:var(--muted);cursor:pointer;line-height:1}
 .viewtog button.on{background:var(--navy);color:#fff}
-.expgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-top:10px}
+.expgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:10px}
+@media(max-width:560px){.expgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}}
 .exptile{display:flex;flex-direction:column;text-align:left;background:var(--card);border:1px solid var(--line2);border-radius:14px;overflow:hidden;cursor:pointer;padding:0;transition:.15s;font-family:inherit}
 .exptile:hover{border-color:var(--orange);transform:translateY(-2px);box-shadow:0 6px 18px #0000001a}
 .exptile:active{transform:scale(.99)}
