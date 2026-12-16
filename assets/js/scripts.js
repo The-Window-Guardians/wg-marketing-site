@@ -7494,7 +7494,7 @@ function socLibrary(v){
       renderGroupBody(dN,noloc,{newGroup:true,moveToContent:(POOL_SRC!=='main'),perCell:function(cell,m){const add=el('button','addtojob','📍 Add to a job');add.onclick=(e)=>{e.stopPropagation();openJobPicker(m);};cell.appendChild(add);}});
       needGroup={key:'needsort', label:'Needs sorting', kind:'needsort', items:noloc, star:0, node:dN};
     }
-    const allGroups=_tiered.concat(needGroup?[needGroup]:[]); // every job, for the Gallery grid
+    const allGroups=(needGroup?[needGroup]:[]).concat(_tiered); // unsorted pile FIRST (easy to find), then jobs
     const grpIcon=g=> g.kind==='named'?'📁' : g.kind==='needsort'?'🗂️' : '📍';
     // a cover tile for one job (Gallery view) — its first photo + label + count
     const makeTile=function(g){
@@ -7533,7 +7533,8 @@ function socLibrary(v){
         else { const grid=el('div','expgrid'); allGroups.forEach(g=>grid.appendChild(makeTile(g))); poolCard.appendChild(grid); }
       }
     } else {
-      // LIST view — tier headers + accordions (the existing filing layout, unchanged)
+      // LIST view — the unsorted pile FIRST (loose / no-GPS photos are easy to find), then the filing tiers
+      if(needGroup){ const nh=el('div','');nh.style.cssText='margin:4px 0 4px;font-weight:800;font-size:12.5px;color:var(--ink2)';nh.textContent='🗂️ Needs sorting — loose photos with no location';poolCard.appendChild(nh); poolCard.appendChild(needGroup.node); }
       const TIER_LABEL={1:'✅ Ready',2:'🔧 In progress',3:'🆕 New'};const TIER_TIP={1:'Titled + every photo tagged — the AI builds from these',2:'Finish the title or the tags',3:'Just came in — newest at the bottom'};
       let _lastTier=null, _anyOpen=false;
       _tiered.forEach(function(g){
@@ -7541,7 +7542,6 @@ function socLibrary(v){
         poolCard.appendChild(g.node); if(g.node.open)_anyOpen=true;
       });
       if(_tiered.length&&!_anyOpen)_tiered[0].node.open=true; // first load: open the top group only
-      if(needGroup)poolCard.appendChild(needGroup.node);
     }
     if(!_tiered.length&&!noloc.length)poolCard.appendChild(el('p','muted', POOL_KIND==='videos'?'No videos here.':POOL_KIND==='photos'?'No photos here.':'Nothing here.'));
   }else{
@@ -7883,19 +7883,11 @@ function openComposer(idOrPost,isNew){
   $('#cmpX').onclick=composerClose;
   const b=$('#cmpBody');
 
-  // post type segmented (the format)
-  const tf0=el('div','cmp-field');tf0.innerHTML='<label>Post type</label>';
-  const tseg=el('div','seg');
+  // (The "Post type" and "What's this about?" pickers were removed to keep the
+  //  composer simple. p.type is kept for media handling; the AI still tags a
+  //  category behind the scenes via setCategory.)
   if(!p.type)p.type='photo';
-  SOC_TYPES.forEach(ty=>{const btn=el('button','seg-b'+(p.type===ty.id?' on':''),`${ty.icon} ${ty.t}`);btn.onclick=()=>{p.type=ty.id;tseg.querySelectorAll('.seg-b').forEach(x=>x.classList.remove('on'));btn.classList.add('on');if(typeof renderMedia==='function')renderMedia();};tseg.appendChild(btn)});
-  tf0.appendChild(tseg);b.appendChild(tf0);
-
-  // category segmented
-  const pf=el('div','cmp-field');pf.innerHTML="<label>What's this about?</label>";
-  const seg=el('div','seg');
-  SOC_PILLARS.forEach(pl=>{const btn=el('button','seg-b'+(p.pillar===pl.id?' on':''),`${pl.icon} ${pl.t}`);btn.dataset.pid=pl.id;btn.onclick=()=>{p.pillar=pl.id;seg.querySelectorAll('.seg-b').forEach(x=>x.classList.remove('on'));btn.classList.add('on');scheduleDraft();};seg.appendChild(btn)});
-  pf.appendChild(seg);b.appendChild(pf);
-  const setCategory=(id)=>{ if(!id)return; var hit=false; seg.querySelectorAll('.seg-b').forEach(x=>{var on=x.dataset.pid===id;x.classList.toggle('on',on);if(on)hit=true;}); if(hit)p.pillar=id; };
+  const setCategory=(id)=>{ if(id)p.pillar=id; };
 
   // town (Ruth gets the "how to add the location" steps in her queue + guide)
   const tf=el('div','cmp-field');tf.innerHTML='<label>Town</label>';
@@ -8051,17 +8043,13 @@ function openComposer(idOrPost,isNew){
   cf.appendChild(ca);
   const caOpts=el('div','sugbox');
   const fillFallback=(hdrMsg)=>{ const typed=(ca.value||'').trim(); const opts=typed?captionImprove(p):aiCaptionOptions(p); caOpts.appendChild(el('div','sughdr',hdrMsg)); opts.forEach(txt=>{const o=el('button','sugopt',esc(txt));o.onclick=()=>{ca.value=txt;p.caption=txt;scheduleDraft();caOpts.innerHTML='';caOpts.dataset.open='0';toast('Swapped in — tweak as you like')};caOpts.appendChild(o)}); };
-  // ── 4 GOAL buttons (one tap = 3 fresh options) + 2 dials (edge + fresh/my-words) ──
-  const caBest=el('button','btn-set ai-draft primary','✨ Best');caBest.title='AI reads the photos and picks the strongest angle + vibe. ~1¢';
-  const caTeach=el('button','btn-set ai-draft','💡 Teach');caTeach.title='Expert tip / "did you know" — builds trust. ~1¢';
-  const caProduct=el('button','btn-set ai-draft','🔧 Product / Install');caProduct.title='Centers on your product + the quality of the install (features, craftsmanship, warranty). ~1¢';
-  // Punchy at 3 escalating strengths — each one generates immediately (no separate dial)
-  const caBoldMild=el('button','btn-set ai-draft','🔥 Punchy');caBoldMild.title='Witty, edgy, scroll-stopping. ~1¢';
+  // One simple caption writer — three tones, each generates 3 options on tap.
+  const caBoldMild=el('button','btn-set ai-draft primary','🔥 Punchy');caBoldMild.title='Witty, edgy, scroll-stopping. ~1¢';
   const caBold=el('button','btn-set ai-draft','💪 Bolder');caBold.title='Cranked up — more swagger + a wilder angle. ~1¢';
   const caBoldMax=el('button','btn-set ai-draft','💥 Boldest');caBoldMax.title='Maximum swagger — fearless, still clean. ~1¢';
   // AUTO: empty caption box = fresh idea; if you've typed a caption, the AI builds on YOUR words. (No toggle.)
   let aiBusy=false;
-  const ALLB=[caBest,caTeach,caProduct,caBoldMild,caBold,caBoldMax];
+  const ALLB=[caBoldMild,caBold,caBoldMax];
   const runAI=async(style,workingMsg,edge)=>{
     if(aiBusy)return;
     const key=style+(style==='bold'?(':'+(edge==null?1:edge)):'');
@@ -8093,16 +8081,11 @@ function openComposer(idOrPost,isNew){
       d.options.forEach(txt=>{const o=el('button','sugopt',esc(txt));o.onclick=()=>{ca.value=txt;p.caption=txt;scheduleDraft();caOpts.innerHTML='';caOpts.dataset.open='0';toast('Swapped in — tweak as you like')};caOpts.appendChild(o)});
     } else { const why=(d&&d.message)?(' ('+d.message+')'):''; fillFallback('⚠️ AI offline'+why+' — built-in suggestions instead:'); }
   };
-  caBest.onclick=()=>runAI('best','✨ Claude is finding the best angle…');
-  caTeach.onclick=()=>runAI('teach','💡 Claude is sharing expert advice…');
-  caProduct.onclick=()=>runAI('product','🔧 Claude is detailing the product + install…');
   caBoldMild.onclick=()=>runAI('bold','🔥 Claude is getting bold…',0);
   caBold.onclick=()=>runAI('bold','😈 Claude is cranking it up…',1);
   caBoldMax.onclick=()=>runAI('bold','💥 Claude is going FULL unhinged…',2);
-  const caRow=el('div','sugrow');caRow.appendChild(caBest);caRow.appendChild(caTeach);caRow.appendChild(caProduct);caRow.appendChild(el('span','aicost','~1¢ · 3 options each'));
-  const boldRow=el('div','sugrow');boldRow.style.marginTop='6px';const blab=el('span','muted','🔥 Edge:');blab.style.cssText='font-size:12px;align-self:center;margin-right:2px;font-weight:700';boldRow.appendChild(blab);boldRow.appendChild(caBoldMild);boldRow.appendChild(caBold);boldRow.appendChild(caBoldMax);
-  const dialRow=el('div','');dialRow.style.cssText='display:none';
-  cf.appendChild(caRow);cf.appendChild(boldRow);cf.appendChild(dialRow);cf.appendChild(caOpts);
+  const boldRow=el('div','sugrow');const blab=el('span','muted','✨ Write my caption:');blab.style.cssText='font-size:12px;align-self:center;margin-right:4px;font-weight:700';boldRow.appendChild(blab);boldRow.appendChild(caBoldMild);boldRow.appendChild(caBold);boldRow.appendChild(caBoldMax);boldRow.appendChild(el('span','aicost','~1¢ · 3 options each'));
+  cf.appendChild(boldRow);cf.appendChild(caOpts);
   b.appendChild(cf);
 
   // ③ hashtags — smart AI suggestions + reusable groups you can create/edit
