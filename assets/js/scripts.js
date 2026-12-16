@@ -5712,12 +5712,6 @@ function viewSocialPlan(v){
   track.appendChild(rows);
   v.appendChild(track);
 
-  // starter categories
-  const cats=el('div','card pad');cats.style.marginTop='12px';
-  cats.innerHTML=`<div class="sec-title"><div class="chip">🗂️</div><div><h3>What to post — starter categories</h3></div></div>`;
-  SOC_PILLARS.forEach(p=>cats.appendChild(el('div','catrow',`<span class="cati">${p.icon}</span><span class="catt"><b>${esc(p.t)}</b><small>${esc(p.d||'')}</small></span>`)));
-  v.appendChild(cats);
-
   // Ruth's posting tips
   
 }
@@ -5743,12 +5737,6 @@ function socTrackerCard(){
        <span class="ccount">${posted}/${SOC_WEEKLY_GOAL}${met?' ✓':(planned>posted?` · ${planned} planned`:'')}</span>`));
   });
   track.appendChild(rows);return track;
-}
-function socCategoriesCard(){
-  const cats=el('div','card pad');cats.style.marginTop='12px';
-  cats.innerHTML=`<div class="sec-title"><div class="chip">🗂️</div><div><h3>Your categories</h3></div></div>`;
-  SOC_PILLARS.forEach(p=>cats.appendChild(el('div','catrow',`<span class="cati">${p.icon}</span><span class="catt"><b>${esc(p.t)}</b><small>${esc(p.d||'')}</small></span>`)));
-  return cats;
 }
 function viewPlan(v){
   if(activeProgram()==='social')return viewSocialPlan(v);
@@ -5795,10 +5783,9 @@ function viewScorecard(v){
   });
   v.appendChild(grid);
 
-  // social: the consistency tracker + categories live with the numbers
+  // social: the consistency tracker lives with the numbers
   if(activeProgram()==='social'){
     v.appendChild(socTrackerCard());
-    v.appendChild(socCategoriesCard());
   }
 
   const oc=PROG.scorecardOutcome;
