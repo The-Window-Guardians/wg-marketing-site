@@ -1169,7 +1169,7 @@ function suggestPillar(week){
   weekPosts(week).forEach(p=>{if(used[p.pillar]!=null)used[p.pillar]++});
   return SOC_PILLARS.slice().sort((a,b)=>used[a.id]-used[b.id])[0].id;
 }
-function pillar(id){return SOC_PILLARS.find(p=>p.id===id)||SOC_PILLARS[0]}
+function pillar(id){return id?(SOC_PILLARS.find(p=>p.id===id)||null):null}
 /* the different KINDS of post (format) — keeps things dynamic */
 const SOC_TYPES=[
   {id:'photo',icon:'📸',t:'Photo'},
@@ -1193,7 +1193,7 @@ function nextBestTime(){
 }
 function newPost(week,slot){
   const p={id:'p_'+Date.now()+'_'+Math.random().toString(36).slice(2,6),
-    week:week||1,slot:(slot==null?0:slot),pillar:suggestPillar(week||1),type:'photo',
+    week:week||1,slot:(slot==null?0:slot),pillar:'',type:'photo',
     town:'',jobNote:'',caption:'',hashtags:'',
     platforms:{ig:true,fb:true,gbp:true,nd:false},
     date:'',time:nextBestTime(),status:'draft',ruthNote:'',media:[],by:S.role};
@@ -1229,7 +1229,7 @@ async function sendToGhl(p){
   var photos=(postMedia(p)||[]).filter(function(m){return !/\.(mp4|mov|m4v|webm)$/i.test(m.name||'');});
   var imageUrls=[];
   for(var i=0;i<photos.length && i<10;i++){ var u=await publishImagePublic(photos[i].id); if(u)imageUrls.push(u); }
-  var payload={ source:'WG Marketing OS', type:'social_post', postId:p.id, town:(typeof effectiveTown==='function'?effectiveTown(p):'')||'', category:p.pillar||'', caption:p.caption||'', hashtags:p.hashtags||'', text:text, photoCount:photos.length, imageUrl:(imageUrls[0]||''), imageUrls:imageUrls, sentAt:Date.now() };
+  var payload={ source:'WG Marketing OS', type:'social_post', postId:p.id, town:(typeof effectiveTown==='function'?effectiveTown(p):'')||'', caption:p.caption||'', hashtags:p.hashtags||'', text:text, photoCount:photos.length, imageUrl:(imageUrls[0]||''), imageUrls:imageUrls, sentAt:Date.now() };
   try{
     await fetch(url,{method:'POST',mode:'no-cors',headers:{'content-type':'text/plain'},body:JSON.stringify(payload)});
     p.sentToGhl=Date.now(); savePost(p);
@@ -3510,7 +3510,6 @@ async function buildMyWeek(count){
       np.jobNote=g.title||'';            // keep the title on the draft so future AI edits still have it
       np.caption=d.captions[0];
       np.hashtags=d.hashtags||'';
-      if(d.category)np.pillar=d.category;
       np.aiDrafted=true; if(bold)np.aiBold=true;
       if(d.warn){np.aiWarn=d.warn;warned++;}   // flag drafts where the photos may be old/before/in-progress
       savePost(np);
@@ -3595,12 +3594,11 @@ function aiSuggest(week){
   const planned=posts.length;
   // still short of 5 this week → nudge the next one, varied category
   if(planned<SOC_WEEKLY_GOAL){
-    const pid=suggestPillar(week);
-    return {type:'add',week,pillar:pid,msg:`<b>${planned}/${SOC_WEEKLY_GOAL}</b> planned this week. A <b>${pillar(pid).t}</b> post would keep the mix fresh — use <b>＋ New post</b> or <b>Upload photos</b> below to add it.`};
+    return {type:'add',week,pillar:'',msg:`<b>${planned}/${SOC_WEEKLY_GOAL}</b> planned this week — use <b>＋ New post</b> or <b>Upload photos</b> below to add the next one.`};
   }
   // 5 planned — flag the first not-ready one
   const notReady=posts.find(p=>!postReady(p)&&p.status!=='posted');
-  if(notReady){const m=postGaps(notReady).join(', ');return {type:'finish',post:notReady,msg:`Your <b>${pillar(notReady.pillar).t}</b> post still needs: ${m}. Finish it so Ruth can run it.`};}
+  if(notReady){const m=postGaps(notReady).join(', ');return {type:'finish',post:notReady,msg:`Your post still needs: ${m}. Finish it so Ruth can run it.`};}
   const draft=posts.find(p=>p.status==='draft');
   if(draft)return {type:'approve',post:draft,msg:`All ${SOC_WEEKLY_GOAL} posts are built — approve them so they drop into the ready queue.`};
   const st=socStreak();
@@ -7005,9 +7003,9 @@ function postCard(p){
   const plats=SOC_PLATFORMS.filter(x=>p.platforms&&p.platforms[x.id]).map(x=>x.t[0]).join(' ');
   const cap=(p.caption||'').trim();
   const mm=postMedia(p);
-  card.innerHTML=`<div class="pcimg"><img alt="" style="display:none"><span class="pcph">${pl.icon}</span><span class="pctype">${ty.icon} ${esc(ty.t)}</span>${mm.length>1?`<span class="pccount">📎 ${mm.length}</span>`:''}</div>
+  card.innerHTML=`<div class="pcimg"><img alt="" style="display:none"><span class="pcph">${pl?pl.icon:ty.icon}</span><span class="pctype">${ty.icon} ${esc(ty.t)}</span>${mm.length>1?`<span class="pccount">📎 ${mm.length}</span>`:''}</div>
     <div class="pcbody">
-      <div class="pcmeta">${p.platform==='li'?'<span class="pchip" style="background:#eef3fb;color:#0a66c2">💼 LinkedIn</span>':''}<span class="pchip">${pl.icon} ${esc(pl.t)}</span>${statusPill(p.status)}</div>
+      <div class="pcmeta">${p.platform==='li'?'<span class="pchip" style="background:#eef3fb;color:#0a66c2">💼 LinkedIn</span>':''}${pl?`<span class="pchip">${pl.icon} ${esc(pl.t)}</span>`:''}${statusPill(p.status)}</div>
       <div class="pctown">📍 ${esc(p.town||'—')}</div>
       <div class="pccap">${cap?esc(cap.slice(0,90))+(cap.length>90?'…':''):'<span class=\"muted\">No caption yet</span>'}</div>
       ${p.aiWarn?`<div class="pcwarn" title="${esc(p.aiWarn)}">⚠️ check photos</div>`:''}
@@ -7033,10 +7031,9 @@ function postCard(p){
   return card;
 }
 function addPostTile(week){
-  const pid=suggestPillar(week); const pl=pillar(pid);
   const card=el('div','postcard empty');
-  card.innerHTML=`<div class="emptywrap"><div class="eplus">＋</div><div class="eptxt">Add a post</div><div class="epsug">${pl.icon} ${esc(pl.t)} suggested</div></div>`;
-  card.onclick=()=>{const p=newPost(week);p.pillar=pid;openComposer(p,true);};
+  card.innerHTML=`<div class="emptywrap"><div class="eplus">＋</div><div class="eptxt">Add a post</div></div>`;
+  card.onclick=()=>{const p=newPost(week);openComposer(p,true);};
   return card;
 }
 /* a slim progress banner: this week's X/5, streak, runway */
@@ -7765,9 +7762,9 @@ async function downloadMediaItems(items,btn){
 function readyCard(p){
   const pl=pillar(p.pillar);const ty=postType(p.type);
   const card=el('div','readycard');
-  card.innerHTML=`<div class="rcimg"><img alt="" style="display:none"><span class="pcph">${pl.icon}</span><span class="pctype">${ty.icon} ${esc(ty.t)}</span></div>
+  card.innerHTML=`<div class="rcimg"><img alt="" style="display:none"><span class="pcph">${pl?pl.icon:ty.icon}</span><span class="pctype">${ty.icon} ${esc(ty.t)}</span></div>
     <div class="rcbody">
-      <div class="pcmeta">${p.platform==='li'?'<span class="pchip" style="background:#eef3fb;color:#0a66c2">💼 LinkedIn</span>':''}<span class="pchip">${pl.icon} ${esc(pl.t)}</span><span class="muted" style="font-size:12px">${esc(ty.t)}</span></div>
+      <div class="pcmeta">${p.platform==='li'?'<span class="pchip" style="background:#eef3fb;color:#0a66c2">💼 LinkedIn</span>':''}${pl?`<span class="pchip">${pl.icon} ${esc(pl.t)}</span>`:''}<span class="muted" style="font-size:12px">${esc(ty.t)}</span></div>
       <div class="rcfield"><label>Caption</label><div class="rctext">${esc(p.caption||'—')}</div></div>
       <div class="rcfield"><label>Hashtags</label><div class="rctext">${esc(p.hashtags||'—')}</div></div>
       ${p.platform==='li'
@@ -7908,10 +7905,8 @@ function openComposer(idOrPost,isNew){
   const b=$('#cmpBody');
 
   // (The "Post type" and "What's this about?" pickers were removed to keep the
-  //  composer simple. p.type is kept for media handling; the AI still tags a
-  //  category behind the scenes via setCategory.)
+  //  composer simple. Posts no longer carry a category. p.type is kept for media handling.)
   if(!p.type)p.type='photo';
-  const setCategory=(id)=>{ if(id)p.pillar=id; };
 
   // town (Ruth gets the "how to add the location" steps in her queue + guide)
   const tf=el('div','cmp-field');tf.innerHTML='<label>Town</label>';
