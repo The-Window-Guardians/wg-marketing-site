@@ -7516,14 +7516,22 @@ function socLibrary(v){
     const makeTile=function(g){
       const t=el('button','exptile');
       const cover=el('div','exptile-cover');
-      const img=el('img');const first=g.items&&g.items[0];
-      if(first){ img.addEventListener('load',()=>img.style.display='block'); if(VTHUMB[first.id])img.src=VTHUMB[first.id]; else thumbInto(img,first.id); }
-      cover.appendChild(img);
-      cover.appendChild(el('span','ph', grpIcon(g)));
+      const _its=(g.items||[]);
+      cover.appendChild(el('span','ph', grpIcon(g)));              // emoji fallback, sits behind the photos
+      const _covs=_its.slice(0,4);                                // show up to 4 photos per card
+      if(_covs.length<=1){                                        // one photo → single cover (as before)
+        const img=el('img');const first=_covs[0];
+        if(first){ img.addEventListener('load',()=>img.style.display='block'); if(VTHUMB[first.id])img.src=VTHUMB[first.id]; else thumbInto(img,first.id); }
+        cover.appendChild(img);
+      } else {                                                    // multiple photos → a 2–4 up mini-collage
+        const mg=el('div','exptile-grid n'+_covs.length);
+        _covs.forEach(function(m){ const c=el('div','gcell'); const im=el('img'); im.addEventListener('load',()=>im.style.display='block'); if(VTHUMB[m.id])im.src=VTHUMB[m.id]; else thumbInto(im,m.id); c.appendChild(im); mg.appendChild(c); });
+        cover.appendChild(mg);
+      }
       cover.appendChild(el('span','kindpill', g.kind==='named'?'titled':g.kind==='needsort'?'needs sorting':'location'));
-      cover.appendChild(el('span','cntbadge', String((g.items||[]).length)));
+      cover.appendChild(el('span','cntbadge', String(_its.length)));
       if(g.star)cover.appendChild(el('span','expstar','★'));
-      if((g.items||[]).some(isVidItem))cover.appendChild(el('span','poolplay','▶'));
+      if(_its.some(isVidItem))cover.appendChild(el('span','poolplay','▶'));
       t.appendChild(cover);
       const meta=el('div','exptile-meta');
       meta.appendChild(el('div','t',esc(g.kind==='needsort'?'Needs sorting':g.label)));
