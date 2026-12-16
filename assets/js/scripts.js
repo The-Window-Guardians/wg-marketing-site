@@ -7243,9 +7243,25 @@ function socLibrary(v){
   const grouped = (POOL_SRC!=='Videos'); // group every photo view by job location; only Videos stay flat
   const poolCard=el('div','card pad');poolCard.style.marginTop='12px';
   poolCard.innerHTML=`<div class="sec-title"><div class="chip">🗂️</div><div><h3>Your content</h3></div></div>`;
+  // Plain summary: how many photos, and how many have NO location (the "uncategorized" pile).
+  // If that count is zero, there is nothing uncategorized right now — mystery solved.
+  {
+    const _photosInView = avail.filter(m=>!isVidItem(m));
+    const _looseN = avail.filter(m=>!isVidItem(m) && !m.cgroup && !hasLoc(m)).length;
+    const sumLine = el('div','poolsum'); sumLine.style.cssText='font-size:12.5px;color:var(--muted);margin:0 0 10px';
+    if(_looseN>0){
+      sumLine.appendChild(document.createTextNode(_photosInView.length+' photos · '));
+      const lk=el('button','','🗂️ '+_looseN+' with no location — tap to sort'); lk.style.cssText='background:none;border:none;color:var(--orange);font-weight:700;cursor:pointer;font-size:12.5px;padding:0';
+      lk.onclick=()=>{ POOL_VIEW='list'; try{localStorage.setItem('wg_pool_view','list');}catch(e){} rerenderCal(); setTimeout(function(){ try{ var g=document.querySelector('.jobgroup.needsort'); if(g){ g.open=true; g.scrollIntoView({behavior:'smooth',block:'start'}); } }catch(e){} },90); };
+      sumLine.appendChild(lk);
+    } else {
+      sumLine.textContent = _photosInView.length+' photo'+(_photosInView.length===1?'':'s')+' · all sorted by location ✓';
+    }
+    poolCard.appendChild(sumLine);
+  }
   // controls: the area switcher (Content · Finalized · Videos · legacy)
   const ctrls=el('div','poolctrls');
-  {
+  if(subfolders.length){   // the folder dropdown only matters when legacy sub-folders exist; otherwise it is just noise
     const srcSel=el('select','cmp-in');
     const mainN=poolAll.filter(isMain).length;
     const opts=[['main',`📷 Content (${mainN})`]];
@@ -7489,8 +7505,8 @@ function socLibrary(v){
     // Build the "Needs sorting" group node (captured, not yet placed) so it can appear in BOTH views.
     let needGroup=null;
     if(noloc.length){
-      const dN=el('details','jobgroup needsort');applyGroupOpen(dN,'needsort', _tiered.length===0); // always LAST; opens by default only when there are no groups at all
-      dN.appendChild(el('summary','jobsum',`🗂️ Needs sorting · ${noloc.length}`));
+      const dN=el('details','jobgroup needsort');applyGroupOpen(dN,'needsort', true); // sits FIRST and opens by default so loose photos are easy to find + categorize
+      dN.appendChild(el('summary','jobsum',`🗂️ Uncategorized (no location) · ${noloc.length} — tap a photo to add it to a job`));
       renderGroupBody(dN,noloc,{newGroup:true,moveToContent:(POOL_SRC!=='main'),perCell:function(cell,m){const add=el('button','addtojob','📍 Add to a job');add.onclick=(e)=>{e.stopPropagation();openJobPicker(m);};cell.appendChild(add);}});
       needGroup={key:'needsort', label:'Needs sorting', kind:'needsort', items:noloc, star:0, node:dN};
     }
