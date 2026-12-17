@@ -1064,3 +1064,22 @@ input[type="date"].cmp-in,input[type="time"].cmp-in{-webkit-appearance:none;appe
 .grpmenu-item{display:block;width:100%;text-align:left;background:none;border:none;border-radius:8px;padding:9px 11px;font-size:14px;font-weight:600;color:var(--ink);cursor:pointer}
 .grpmenu-item:hover{background:var(--bg)}
 .grpmenu-item:last-child{color:var(--red)}
+
+/* ---- 9:16 crop tool ---- */
+.cropov{position:fixed;inset:0;z-index:100000;background:rgba(10,14,20,.82);display:flex;align-items:center;justify-content:center;padding:14px}
+.cropbox{background:var(--card,#fff);border-radius:16px;max-width:560px;width:100%;max-height:92vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.4)}
+.crophead{padding:14px 16px;border-bottom:1px solid var(--line2,#e6e9ef);font-size:16px}
+.crophead .cropsub{font-size:12px;color:var(--ink2,#6b7380);font-weight:600;margin-top:3px}
+.cropstage{position:relative;flex:1;min-height:320px;height:58vh;background:#11151b;overflow:hidden;touch-action:none}
+.cropimg{position:absolute;user-select:none;-webkit-user-drag:none;pointer-events:none}
+.croprect{position:absolute;box-sizing:border-box;border:2px solid #fff;box-shadow:0 0 0 9999px rgba(0,0,0,.55);cursor:move;touch-action:none}
+.crophandle{position:absolute;width:22px;height:22px;background:#fff;border:2px solid var(--orange,#f15a24);border-radius:50%;touch-action:none}
+.crophandle.nw{left:-11px;top:-11px;cursor:nwse-resize}
+.crophandle.ne{right:-11px;top:-11px;cursor:nesw-resize}
+.crophandle.sw{left:-11px;bottom:-11px;cursor:nesw-resize}
+.crophandle.se{right:-11px;bottom:-11px;cursor:nwse-resize}
+.cropfoot{display:flex;align-items:center;gap:8px;padding:12px 16px;border-top:1px solid var(--line2,#e6e9ef)}
+.medcell .medcrop{position:absolute;left:4px;bottom:4px;z-index:6;font-size:11px;font-weight:800;padding:3px 7px;border-radius:999px;border:0;cursor:pointer;background:rgba(17,21,27,.72);color:#fff}
+.medcell .medcrop.need{background:var(--orange,#f15a24);color:#fff}
+.medcell .medcrop.done{background:rgba(19,115,51,.92);color:#fff}
+.medcell.needcrop{outline:3px solid var(--orange,#f15a24);outline-offset:-3px}

@@ -7884,6 +7884,171 @@ function socPostStrip(){
   return card;
 }
 
+/* ============================================================
+   9:16 CROP TOOL
+   Any photo WIDER than 9:16 (w/h > 0.5625) must be cropped before a post/draft can be saved or
+   approved. On save we bake the crop to a NEW cloud asset (R2 -> poolfiles doc, URL only; the id
+   starts with 'pf_' so publishPostMedia treats it as already-cloud and never base64s the state
+   doc) and repoint THIS post's media item at it. The original library photo is left untouched.
+   ============================================================ */
+const CROP_RATIO=9/16; // target width/height (0.5625). Anything wider must be cropped.
+var _CROPAR={};        // media id -> natural aspect ratio (w/h), cached so gates/tiles don't re-decode
+function cropIsVid(m){ return m && (/\.(mp4|mov|m4v|webm)$/i.test(m.name||'') || /^video\//.test(m.type||'')); }
+function cropBlobToDataUrl(blob){ return new Promise(function(res){ try{ var fr=new FileReader(); fr.onload=function(){res(fr.result)}; fr.onerror=function(){res(null)}; fr.readAsDataURL(blob); }catch(e){ res(null); } }); }
+// best source for an id: local original blob -> cloud full (R2 imgUrl) -> in-memory thumb -> any
+async function cropSrcFor(id){
+  try{ var rec=await fileGet(id); if(rec&&rec.blob&&!/^video\//.test(rec.type||'')){ return {url:URL.createObjectURL(rec.blob),revoke:true}; } }catch(e){}
+  try{ var c=await cloudFileGet(id,{full:true}); if(c&&c.dataUrl) return {url:c.dataUrl,revoke:false}; }catch(e){}
+  if(VTHUMB[id]) return {url:VTHUMB[id],revoke:false};
+  try{ var s=await photoSrcFor(id); if(s) return {url:s,revoke:false}; }catch(e){}
+  return null;
+}
+function cropLoadImg(url){
+  return new Promise(function(res,rej){
+    var im=new Image(), done=false, t=setTimeout(function(){ if(!done){done=true;rej(new Error('decode timeout'));} },15000);
+    if(/^https?:/i.test(url))im.crossOrigin='anonymous';
+    im.onload=function(){ if(done)return; done=true; clearTimeout(t); res(im); };
+    im.onerror=function(){ if(done)return; done=true; clearTimeout(t); rej(new Error('decode failed')); };
+    im.src=url;
+  });
+}
+// natural aspect ratio (w/h) for a media id, cached. null if it can't be read.
+async function cropAspect(id){
+  if(_CROPAR[id]!=null) return _CROPAR[id];
+  var s=await cropSrcFor(id); if(!s) return null;
+  try{ var im=await cropLoadImg(s.url); var w=im.naturalWidth||im.width, h=im.naturalHeight||im.height; if(s.revoke){try{URL.revokeObjectURL(s.url)}catch(e){}} if(!w||!h) return null; _CROPAR[id]=w/h; return _CROPAR[id]; }
+  catch(e){ if(s.revoke){try{URL.revokeObjectURL(s.url)}catch(e2){}} return null; }
+}
+// does THIS post still have a wide, uncropped photo? (async — measures each photo once, then cached)
+async function cropPending(p){
+  var arr=postMedia(p)||[];
+  for(var i=0;i<arr.length;i++){ var m=arr[i];
+    if(!m||m.cropped||cropIsVid(m)) continue;
+    var ar=await cropAspect(m.id);
+    if(ar!=null && ar>CROP_RATIO+0.001) return true;
+  }
+  return false;
+}
+// upload a cropped JPEG so ONLY a URL lives on the post (R2 first; base64 poolfiles doc only if R2 is down — never the state doc). Returns {id,imgUrl}.
+async function cropStore(blob){
+  var id='pf_'+Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+  var imgUrl=null;
+  try{ imgUrl=await streamImageToR2(id,blob,'image/jpeg'); }catch(e){}
+  try{
+    if(window.WG_DB&&window.WG_AUTH&&WG_AUTH.currentUser){
+      var doc=WG_DB.collection('workspaces').doc('wg').collection('poolfiles').doc(id);
+      if(imgUrl){ await doc.set({name:'crop-9x16.jpg',type:'image/jpeg',imgUrl:imgUrl,by:(WG_AUTH.currentUser.email||''),at:Date.now()}); }
+      else { var du=await cropBlobToDataUrl(blob); if(du) await doc.set({name:'crop-9x16.jpg',type:'image/jpeg',dataUrl:du,by:(WG_AUTH.currentUser.email||''),at:Date.now()}); }
+    }
+  }catch(e){}
+  // keep a local copy too so it shows instantly + survives offline
+  try{ db().then(function(d){ try{ d.transaction('files','readwrite').objectStore('files').put({id:id,name:'crop-9x16.jpg',type:'image/jpeg',blob:blob,ts:Date.now()}); }catch(e){} }); }catch(e){}
+  return {id:id,imgUrl:imgUrl};
+}
+/* The crop modal. Loads the ORIGINAL (origId when re-cropping), shows a ratio-locked 9:16 box
+   (drag to move, drag a corner to resize, always inside the photo, starting centered at the biggest
+   9:16 fit), then bakes a <=1080x1920 JPEG @0.85 and repoints `item`. Calls onDone() when closed. */
+async function openCropper(item,onDone){
+  var fin=function(){ if(onDone)try{onDone()}catch(e){} };
+  if(!item||cropIsVid(item)){ fin(); return; }
+  var srcId=item.origId||item.id;
+  var s=await cropSrcFor(srcId);
+  if(!s){ toast('Couldn’t load that photo to crop.'); fin(); return; }
+  var img; try{ img=await cropLoadImg(s.url); }catch(e){ if(s.revoke){try{URL.revokeObjectURL(s.url)}catch(_){}} toast('Couldn’t open that photo to crop.'); fin(); return; }
+  var natW=img.naturalWidth||img.width, natH=img.naturalHeight||img.height;
+  if(!natW||!natH){ if(s.revoke){try{URL.revokeObjectURL(s.url)}catch(_){}} toast('That photo has no size info.'); fin(); return; }
+
+  var ov=el('div','cropov'); ov.id='cropOv';
+  var box=el('div','cropbox');
+  box.appendChild(el('div','crophead','<b>Crop to 9:16</b><div class="cropsub">Drag the box to move · drag a corner to resize · locked to vertical 9:16</div>'));
+  var stage=el('div','cropstage');
+  var im2=el('img','cropimg'); im2.src=s.url; im2.draggable=false; im2.alt='';
+  var rect=el('div','croprect');
+  ['nw','ne','sw','se'].forEach(function(h){ var hd=el('div','crophandle '+h); hd.dataset.h=h; rect.appendChild(hd); });
+  stage.appendChild(im2); stage.appendChild(rect); box.appendChild(stage);
+  var foot=el('div','cropfoot');
+  var cancel=el('button','btn-set','Cancel'); var sp=el('div'); sp.style.flex='1';
+  var useb=el('button','btn-set primary','Use this crop');
+  foot.appendChild(cancel); foot.appendChild(sp); foot.appendChild(useb); box.appendChild(foot);
+  ov.appendChild(box); document.body.appendChild(ov);
+
+  // crop rect in NATURAL coords — start: biggest 9:16 box that fits, centered
+  var cw,ch,cx,cy;
+  if(natW/natH>CROP_RATIO){ ch=natH; cw=Math.round(ch*CROP_RATIO); } else { cw=natW; ch=Math.round(cw/CROP_RATIO); }
+  cx=Math.round((natW-cw)/2); cy=Math.round((natH-ch)/2);
+  var MINW=Math.max(40,Math.round(Math.min(natW,natH)*0.12));
+
+  var scale=1,dispW=0,dispH=0,offL=0,offT=0;
+  function measure(){ var sw=stage.clientWidth,sh=stage.clientHeight; if(!sw||!sh)return; scale=Math.min(sw/natW,sh/natH); dispW=natW*scale; dispH=natH*scale; offL=(sw-dispW)/2; offT=(sh-dispH)/2; im2.style.width=dispW+'px'; im2.style.height=dispH+'px'; im2.style.left=offL+'px'; im2.style.top=offT+'px'; }
+  function clampMove(){ if(cw>natW)cw=natW; if(ch>natH)ch=natH; cx=Math.max(0,Math.min(natW-cw,cx)); cy=Math.max(0,Math.min(natH-ch,cy)); }
+  function paint(){ rect.style.left=(offL+cx*scale)+'px'; rect.style.top=(offT+cy*scale)+'px'; rect.style.width=(cw*scale)+'px'; rect.style.height=(ch*scale)+'px'; }
+  function relayout(){ measure(); clampMove(); paint(); }
+  var onResize=function(){ relayout(); };
+  requestAnimationFrame(relayout); setTimeout(relayout,60);
+  window.addEventListener('resize',onResize);
+  function natFromEvent(ev){ var r=stage.getBoundingClientRect(); return {x:(ev.clientX-r.left-offL)/scale, y:(ev.clientY-r.top-offT)/scale}; }
+
+  rect.addEventListener('pointerdown',function(e){
+    if(e.target&&e.target.classList&&e.target.classList.contains('crophandle'))return;
+    e.preventDefault(); try{rect.setPointerCapture(e.pointerId)}catch(_){}
+    var sx=e.clientX,sy=e.clientY,ox=cx,oy=cy;
+    function mv(ev){ cx=ox+(ev.clientX-sx)/scale; cy=oy+(ev.clientY-sy)/scale; clampMove(); paint(); }
+    function up(){ rect.removeEventListener('pointermove',mv); rect.removeEventListener('pointerup',up); }
+    rect.addEventListener('pointermove',mv); rect.addEventListener('pointerup',up);
+  });
+  Array.prototype.forEach.call(rect.querySelectorAll('.crophandle'),function(hd){
+    hd.addEventListener('pointerdown',function(e){
+      e.preventDefault(); e.stopPropagation(); try{hd.setPointerCapture(e.pointerId)}catch(_){}
+      var corner=hd.dataset.h, east=/e$/.test(corner), south=/^s/.test(corner);
+      var ax=east?cx:(cx+cw), ay=south?cy:(cy+ch); // anchor = the fixed opposite corner
+      function mv(ev){
+        var P=natFromEvent(ev);
+        var rawW=Math.abs(P.x-ax), rawH=Math.abs(P.y-ay);
+        var w=Math.max(rawW,rawH*CROP_RATIO);
+        var maxW=east?(natW-ax):ax, maxH=south?(natH-ay):ay;
+        if(w>maxW)w=maxW;
+        if(w/CROP_RATIO>maxH)w=maxH*CROP_RATIO;
+        if(w<MINW)w=MINW;
+        var h=w/CROP_RATIO;
+        cw=Math.round(w); ch=Math.round(h);
+        cx=Math.round(east?ax:(ax-w)); cy=Math.round(south?ay:(ay-h));
+        clampMove(); paint();
+      }
+      function up(){ hd.removeEventListener('pointermove',mv); hd.removeEventListener('pointerup',up); }
+      hd.addEventListener('pointermove',mv); hd.addEventListener('pointerup',up);
+    });
+  });
+
+  function close(){ var o=document.getElementById('cropOv'); if(o)o.remove(); window.removeEventListener('resize',onResize); if(s.revoke){try{URL.revokeObjectURL(s.url)}catch(_){}} }
+  cancel.onclick=function(){ close(); fin(); };
+  useb.onclick=async function(){
+    useb.disabled=true; cancel.disabled=true; useb.textContent='Saving crop…';
+    try{
+      var outW=Math.min(Math.round(cw),1080), outH=Math.round(outW/CROP_RATIO);
+      var cv=document.createElement('canvas'); cv.width=outW; cv.height=outH;
+      cv.getContext('2d').drawImage(img,Math.round(cx),Math.round(cy),Math.round(cw),Math.round(ch),0,0,outW,outH);
+      var blob=await new Promise(function(r){ cv.toBlob(r,'image/jpeg',0.85); });
+      if(!blob)throw new Error('export failed');
+      var stored=await cropStore(blob);
+      var du=await cropBlobToDataUrl(blob); if(du){ VTHUMB[stored.id]=du; try{thumbCachePut(stored.id,du)}catch(e){} }
+      if(!item.origId)item.origId=item.id;
+      item.id=stored.id; item.cropped=true;
+      if(stored.imgUrl){ item.imgUrl=stored.imgUrl; item.cloud=true; }
+      _CROPAR[stored.id]=CROP_RATIO;
+      close(); toast('Cropped to 9:16 ✓');
+    }catch(e){ useb.disabled=false; cancel.disabled=false; useb.textContent='Use this crop'; toast('Crop didn’t save — '+((e&&e.message)||'try again')); return; }
+    fin();
+  };
+}
+// crop-on-add: for each freshly-added item, if it's a wide photo open the cropper (one at a time)
+async function cropNewItems(items,onDone){
+  var queue=[];
+  for(var i=0;i<items.length;i++){ var m=items[i]; if(!m||m.cropped||cropIsVid(m))continue; var ar=await cropAspect(m.id); if(ar!=null&&ar>CROP_RATIO+0.001)queue.push(m); }
+  var idx=0;
+  function nxt(){ if(idx>=queue.length){ if(onDone)try{onDone()}catch(e){} return; } openCropper(queue[idx++],nxt); }
+  nxt();
+}
+
 /* ---------- POST COMPOSER (modal) ---------- */
 function openComposer(idOrPost,isNew){
   const p=(typeof idOrPost==='string')?Object.assign({},postById(idOrPost)):idOrPost;
@@ -7975,6 +8140,12 @@ function openComposer(idOrPost,isNew){
         pill.title='Tap to label Before / After';
         pill.onclick=(e)=>{e.stopPropagation();m.role=(!m.role)?'before':m.role==='before'?'after':'';renderMedia();};
         cell.appendChild(pill);
+        // 9:16 crop button — Crop (wide photo) / Edit crop (already cropped)
+        const crp=el('button','medcrop'+(m.cropped?' done':''), m.cropped?'✂ 9:16':'✂ Crop');
+        crp.title=m.cropped?'Edit crop':'Crop to 9:16';
+        crp.onclick=(e)=>{e.stopPropagation();openCropper(m,()=>{scheduleDraft();renderMedia();});};
+        cell.appendChild(crp);
+        if(!m.cropped){ cropAspect(m.id).then(ar=>{ if(ar!=null&&ar>CROP_RATIO+0.001){ cell.classList.add('needcrop'); crp.classList.add('need'); crp.textContent='✂ Crop 9:16'; } }); }
       }
       grid.appendChild(cell);
     });
@@ -7983,8 +8154,10 @@ function openComposer(idOrPost,isNew){
     const inp=el('input');inp.type='file';inp.accept='image/*,video/*,.heic,.heif,.mov';inp.multiple=true;inp.className='hidden';
     inp.onchange=async e=>{const files=Array.from(e.target.files||[]);if(!files.length)return;
       if(files.some(isHeic))toast('iPhone photo — converting…');
-      for(const raw of files){const f=await normalizeImage(raw);const rec=await fileAdd(f,p.week,S.role,'post.'+p.id);p.media.push({id:rec.id,name:rec.name});}
-      scheduleDraft();renderMedia();toast(files.length>1?files.length+' files attached':'Media attached')};
+      const _added=[];
+      for(const raw of files){const f=await normalizeImage(raw);const rec=await fileAdd(f,p.week,S.role,'post.'+p.id);const it={id:rec.id,name:rec.name};p.media.push(it);_added.push(it);}
+      scheduleDraft();renderMedia();toast(files.length>1?files.length+' files attached':'Media attached');
+      cropNewItems(_added,()=>{scheduleDraft();renderMedia();});};
     drop.appendChild(inp);grid.appendChild(drop);
     media.appendChild(grid);
     // Add more existing photos. If this post came from a JOB, scope to that job's OTHER photos
@@ -8016,7 +8189,7 @@ function openComposer(idOrPost,isNew){
           const img=el('img','medthumb');img.addEventListener('load',function(){img.style.display='block';}); // <-- without this the thumbnail stays hidden
           if(VTHUMB[m.id])img.src=VTHUMB[m.id]; else if(m.driveThumb){img.onerror=()=>{img.onerror=null;thumbInto(img,m.id);};img.src=m.driveThumb;} else thumbInto(img,m.id);
           cell.appendChild(img);cell.appendChild(el('span','medselck','✓'));cell.appendChild(el('div','medname',esc(m.name||'')));
-          cell.onclick=()=>{ if(inPost.has(m.id)){ p.media=postMedia(p).filter(x=>x.id!==m.id); poolSetStatus([m.id],'available'); } else { postMedia(p).push({id:m.id,name:m.name}); poolSetStatus([m.id],'used'); } commit(); scheduleDraft(); renderMedia(); }; // mark used→leaves its job folder; remove→comes back
+          cell.onclick=()=>{ if(inPost.has(m.id)){ p.media=postMedia(p).filter(x=>x.id!==m.id); poolSetStatus([m.id],'available'); commit(); scheduleDraft(); renderMedia(); } else { const it={id:m.id,name:m.name}; postMedia(p).push(it); poolSetStatus([m.id],'used'); commit(); scheduleDraft(); renderMedia(); cropNewItems([it],()=>{scheduleDraft();renderMedia();}); } }; // mark used→leaves its job folder; remove→comes back
           g.appendChild(cell);
         });
         picker.appendChild(g);
@@ -8098,11 +8271,12 @@ function openComposer(idOrPost,isNew){
   const foot=el('div','cmp-foot');
   if(!isNew){const del=el('button','btn-set danger','Delete');del.onclick=async()=>{const ok=await uiConfirm('It’s removed everywhere (drafts + queue). The photos go back to your content so you can reuse them.',{title:'Delete this post?',confirmText:'Delete',danger:true});if(ok){poolReleaseForPost(p);delPostRec(p.id);closeComposer();rerenderCal();toast('Post deleted — photos back in your content')}};foot.appendChild(del);}
   const spacer=el('div');spacer.style.flex='1';foot.appendChild(spacer);
-  const save=el('button','btn-set','Save draft');save.onclick=async()=>{const wasAppr=(p.status==='approved');p.status=p.status==='posted'?'posted':(wasAppr?'approved':'draft');if(wasAppr){save.disabled=true;toast('Saving + syncing photos…');try{await pTimeout(publishPostMedia(p),90000,'photo sync');}catch(e){save.disabled=false;toast('Photo sync was slow — saved as draft. Try Approve again. '+((e&&e.message)||''));}}savePost(p);closeComposer();rerenderCal();toast('Saved')};
+  const save=el('button','btn-set','Save draft');save.onclick=async()=>{if(await cropPending(p)){toast('Crop this photo to 9:16 first.');return;}const wasAppr=(p.status==='approved');p.status=p.status==='posted'?'posted':(wasAppr?'approved':'draft');if(wasAppr){save.disabled=true;toast('Saving + syncing photos…');try{await pTimeout(publishPostMedia(p),90000,'photo sync');}catch(e){save.disabled=false;toast('Photo sync was slow — saved as draft. Try Approve again. '+((e&&e.message)||''));}}savePost(p);closeComposer();rerenderCal();toast('Saved')};
   const appr=el('button','btn-set primary',p.status==='approved'?'✓ Approved — save':'Approve & send to queue');
   appr.onclick=async()=>{
     if(appr.disabled)return;
     const g=postGaps(p);if(g.length){toast('Add '+g.join(', ')+' before approving');return}
+    if(await cropPending(p)){toast('Crop this photo to 9:16 first.');return}
     const _aplbl=appr.textContent; appr.disabled=true; appr.textContent='⏳ Working…'; toast('Sharing photos to the team…');
     const reEnable=()=>{ appr.disabled=false; appr.textContent=_aplbl; }; // guarantee the button never stays frozen
     let r=null;
