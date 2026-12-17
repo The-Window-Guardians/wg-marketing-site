@@ -3481,11 +3481,11 @@ async function buildMyWeek(count){
   const richness=function(g){ var t=(g.title||'').trim(); var words=t?t.split(/\s+/).length:0; var prod=productLine(t)?3:0; return words+prod; };
   // ...but DON'T repeat a job back-to-back. Jobs used by your most recent posts get pushed to the bottom,
   // so each new draft rotates to a different job before circling back to one already covered.
-  const recent=socPosts().slice().sort(function(a,b){ return ((b._ct||_tsFromId(b.id)||0))-((a._ct||_tsFromId(a.id)||0)); })
+  const recent=socPosts().filter(function(p){return !p.trashedAt;}).sort(function(a,b){ return ((b._ct||_tsFromId(b.id)||0))-((a._ct||_tsFromId(a.id)||0)); })
                           .map(function(p){ return (p.jobNote||'').toLowerCase().trim(); }).filter(Boolean);
   const recentRank=function(title){ var i=recent.indexOf((title||'').toLowerCase().trim()); return i<0?0:(recent.length-i); }; // 0 = never posted (goes first); higher = used more recently (goes last)
   groups.sort(function(a,b){ var sa=isStarJob(a.title)?1:0, sb=isStarJob(b.title)?1:0; if(sa!==sb)return sb-sa; /* ⭐ starred jobs first */ var ra=recentRank(a.title), rb=recentRank(b.title); if(ra!==rb)return ra-rb; return richness(b)-richness(a); });
-  const planned=socPosts().filter(p=>p.status==='draft'||p.status==='approved').length;
+  const planned=socPosts().filter(p=>(p.status==='draft'||p.status==='approved')&&!p.trashedAt).length;
   const target=(typeof count==='number'&&count>0) ? Math.min(count, groups.length) : Math.max(1, Math.min(groups.length, (planned>=5?3:5-planned)));
   const ok=await uiConfirm('Draft '+target+' post'+(target>1?'s':'')+' from your newest photos (~'+(target*2)+'¢)? Nothing posts automatically.',{title:'Build my week?',confirmText:'Build '+target});
   if(!ok)return 0;
@@ -3583,11 +3583,36 @@ function postGaps(p){
   return g;
 }
 function postReady(p){return postGaps(p).length===0}
+/* Pre-publish checklist (2026-12-17): the house rules a post must clear before Approve. A SYNC
+   superset of postGaps + the new rules, shared by the composer panel, the draft-card badge, and the
+   Approve gate so all three always agree. Crop state is read from the cached _CROPAR aspect (sync);
+   the async notAll45() in the Approve handler is the belt-and-suspenders 4:5 gate for photos whose
+   aspect hasn't been measured yet. Returns an array of short human messages ([] = ready). */
+function postIssues(p){
+  if(!p)return [];
+  var out=[];
+  var media=postMedia(p);
+  var photos=media.filter(function(m){return m&&!cropIsVid(m);});
+  var cap=(p.caption||'');
+  var isLi=(p.platform==='li');
+  if(!media.length)out.push('Add at least one photo');
+  if(!cap.trim())out.push('Write a caption');
+  else if(cap.length>280)out.push('Caption is too long — '+cap.length+'/280 characters');
+  if(/@/.test(cap))out.push('Remove “@” from the caption (tag people when you post, not in the text)');
+  if(!isLi && !(p.hashtags||'').trim())out.push('Add hashtags');
+  if(!(p.platform||'').trim() && !Object.values(p.platforms||{}).some(Boolean))out.push('Pick at least one platform');
+  if(photos.length && photos[0].role==='before')out.push('First photo is a BEFORE — lead with the finished look');
+  if(photos.length && photos.every(function(m){return m.role==='before';}))out.push('Every photo is a BEFORE — add an AFTER');
+  var bad=photos.filter(function(m){return is45Sync(m)===false;}).length;
+  if(bad)out.push(bad+' photo'+(bad>1?'s':'')+' not cropped to 4:5');
+  if(media.length>20)out.push('Too many photos — '+media.length+' (Instagram allows 20)');
+  return out;
+}
 /* this-week pillar coverage + the assistant's single next suggestion */
-function weekPosts(week){return socPosts().filter(p=>p.week===week)}
+function weekPosts(week){return socPosts().filter(p=>p.week===week&&!p.trashedAt)}
 /* consistency math */
 function weekGoalMet(week){return weekPosts(week).filter(p=>p.status==='posted').length>=SOC_WEEKLY_GOAL}
-function socRunway(){return socPosts().filter(p=>p.status==='approved').length} // approved posts waiting = days covered
+function socRunway(){return socPosts().filter(p=>p.status==='approved'&&!p.trashedAt).length} // approved posts waiting = days covered
 function socStreak(){ // consecutive COMPLETED weeks that hit the 5-post goal; the in-progress current week never breaks it
   const cw=currentWeek();const cur=cw?cw.id:0;
   const upto=cur||((WEEKS[WEEKS.length-1]&&WEEKS[WEEKS.length-1].id)||0);
@@ -4106,7 +4131,7 @@ function toastUndo(msg,onUndo,onExpire){
 }
 /* Activity feed — a small shared log of team motion (approvals, posts, blog updates). Lives on
    the program slice and merges across users (see _MERGE_ARRAYS), capped so it never bloats. */
-function logActivity(text){ if(!ST)return; if(!Array.isArray(ST.activity))ST.activity=[]; var now=Date.now(); var who=(((typeof curUser==='function')&&curUser())||{}).name||'Someone'; var last=ST.activity[ST.activity.length-1]; if(last&&last.text===text&&last.who===who&&(now-(last.at||0))<4000)return; /* skip accidental duplicate */ ST.activity.push({id:'ac_'+now+'_'+Math.random().toString(36).slice(2,5),who:who,text:text,at:now}); if(ST.activity.length>60)ST.activity=ST.activity.slice(-60); }
+function logActivity(text){ if(!ST)return; if(!Array.isArray(ST.activity))ST.activity=[]; var now=Date.now(); var who=(((typeof curUser==='function')&&curUser())||{}).name||'Someone'; var last=ST.activity[ST.activity.length-1]; if(last&&last.text===text&&last.who===who&&(now-(last.at||0))<4000)return; /* skip accidental duplicate */ ST.activity.push({id:'ac_'+now+'_'+Math.random().toString(36).slice(2,5),who:who,text:text,at:now}); if(ST.activity.length>200)ST.activity=ST.activity.slice(-200); }
 function activityCard(){
   var acts=(ST&&Array.isArray(ST.activity))?ST.activity.slice().sort(function(a,b){return (b.at||0)-(a.at||0);}):[];
   var d=el('details','card pad');d.style.marginTop='12px';
@@ -4114,8 +4139,52 @@ function activityCard(){
   d.appendChild(sum);
   var body=el('div','seoacc-body');
   if(!acts.length){ body.appendChild(el('p','muted','Nothing yet.')); }
-  else { acts.slice(0,14).forEach(function(a){ var r=el('div','actrow');r.innerHTML='<span class="actwho">'+esc(a.who)+'</span> <span class="acttxt">'+esc(a.text)+'</span> <span class="actago">'+agoShort(a.at)+'</span>';body.appendChild(r); }); }
+  else { acts.slice(0,30).forEach(function(a){ var r=el('div','actrow');r.innerHTML='<span class="actwho">'+esc(a.who)+'</span> <span class="acttxt">'+esc(a.text)+'</span> <span class="actago">'+agoShort(a.at)+'</span>';body.appendChild(r); }); }
   d.appendChild(body);return d;
+}
+/* 🗑 Trash — soft-deleted posts kept for 30 days with one-tap Restore. A trashed post stays in
+   ST.posts with a p.trashedAt stamp (NO tombstone) so it rides the normal posts union-merge and
+   restores across devices; its photos stay 'used' (reserved) so Restore brings everything back.
+   sweepTrash() does the real tombstoned delete once it's older than 30 days. */
+function trashCard(){
+  var tr=socPosts().filter(function(p){return p&&p.trashedAt;}).sort(function(a,b){return (b.trashedAt||0)-(a.trashedAt||0);});
+  if(!tr.length)return null;
+  var d=el('details','card pad');d.style.marginTop='12px';
+  var sum=el('summary','seoacc-sum');sum.innerHTML='<div class="chip">🗑</div><div class="seoacc-tt"><h3>Trash</h3><small>'+tr.length+' post'+(tr.length>1?'s':'')+' · auto-clears after 30 days</small></div><span class="seoacc-ar">▾</span>';
+  d.appendChild(sum);
+  var body=el('div','seoacc-body');
+  tr.forEach(function(p){
+    var row=el('div','trashrow');
+    var cap=(p.caption||'').trim();
+    var n=postMedia(p).length;
+    var daysLeft=Math.max(0,30-Math.floor((Date.now()-(p.trashedAt||0))/864e5));
+    var info=el('div','trashinfo');
+    info.innerHTML='<div class="trashtown">📍 '+esc(p.town||'—')+' · <span class="muted">'+n+' photo'+(n===1?'':'s')+'</span></div>'+
+      '<div class="trashcap muted">'+(cap?esc(cap.slice(0,70))+(cap.length>70?'…':''):'No caption')+'</div>'+
+      '<div class="trashmeta muted">Trashed '+agoShort(p.trashedAt)+' · '+daysLeft+' day'+(daysLeft===1?'':'s')+' left</div>';
+    var rest=el('button','btn-set','↩ Restore');
+    rest.onclick=function(){ var post=postById(p.id)||p; delete post.trashedAt; untombstoneIds(post.id); try{poolSetStatus(postMedia(post).map(function(m){return m.id;}),'used');}catch(e){} logActivity('restored a '+(post.status==='approved'?'post':'draft')+' from trash'+(post.town?' · '+post.town:'')); savePost(post); rerenderCal(); toast('Restored'); };
+    var del=el('button','btn-set danger','Delete forever');
+    del.onclick=async function(){ var ok=await uiConfirm('Permanently delete this post? This can’t be undone. The photos go back to your content.',{title:'Delete forever?',confirmText:'Delete forever',danger:true}); if(!ok)return; var post=postById(p.id)||p; try{poolReleaseForPost(post);}catch(e){} delPostRec(post.id); logActivity('deleted a post permanently'+(post.town?' · '+post.town:'')); rerenderCal(); toast('Deleted'); };
+    var acts=el('div','trashacts');acts.appendChild(rest);acts.appendChild(del);
+    row.appendChild(info);row.appendChild(acts);body.appendChild(row);
+  });
+  d.appendChild(body);return d;
+}
+/* Purge anything trashed longer than 30 days — the ONLY place a trashed post is really deleted
+   (releases its photos, then a tombstoned delPostRec so it stays gone across devices). Runs once
+   per page load, guarded, before the dashboard reads the posts list. */
+function sweepTrash(){
+  try{
+    if(!ST||!Array.isArray(ST.posts))return;
+    var cut=Date.now()-30*864e5, dead=[];
+    socPosts().forEach(function(p){ if(p&&p.trashedAt&&p.trashedAt<cut)dead.push(p); });
+    if(!dead.length)return;
+    dead.forEach(function(p){ try{poolReleaseForPost(p);}catch(e){} tombstoneIds(p.id); });
+    var ids=new Set(dead.map(function(p){return p.id;}));
+    ST.posts=socPosts().filter(function(p){return !ids.has(p.id);});
+    commit();
+  }catch(e){}
 }
 /* Content backup health — one glance at what's safely shared vs still only on this device */
 function contentHealthCard(){
@@ -7007,22 +7076,23 @@ function postCard(p){
   const plats=SOC_PLATFORMS.filter(x=>p.platforms&&p.platforms[x.id]).map(x=>x.t[0]).join(' ');
   const cap=(p.caption||'').trim();
   const mm=postMedia(p);
-  card.innerHTML=`<div class="pcimg"><img alt="" style="display:none"><span class="pcph">${pl?pl.icon:ty.icon}</span><span class="pctype">${ty.icon} ${esc(ty.t)}</span>${mm.length>1?`<span class="pccount">📎 ${mm.length}</span>`:''}</div>
+  const _iss=(p.status!=='posted'&&typeof postIssues==='function')?postIssues(p):[];
+  card.innerHTML=`<div class="pcimg"><img alt="" style="display:none"><span class="pcph">${pl?pl.icon:ty.icon}</span><span class="pctype">${ty.icon} ${esc(ty.t)}</span>${mm.length>1?`<span class="pccount">📎 ${mm.length}</span>`:''}${_iss.length?`<span class="pcbadge" title="${esc(_iss.join(' · '))}">⚠ ${_iss.length}</span>`:''}</div>
     <div class="pcbody">
       <div class="pcmeta">${p.platform==='li'?'<span class="pchip" style="background:#eef3fb;color:#0a66c2">💼 LinkedIn</span>':''}${pl?`<span class="pchip">${pl.icon} ${esc(pl.t)}</span>`:''}${statusPill(p.status)}</div>
       <div class="pctown">📍 ${esc(p.town||'—')}</div>
       <div class="pccap">${cap?esc(cap.slice(0,90))+(cap.length>90?'…':''):'<span class=\"muted\">No caption yet</span>'}</div>
       ${p.aiWarn?`<div class="pcwarn" title="${esc(p.aiWarn)}">⚠️ check photos</div>`:''}
-      ${p.status==='draft'?`<div class="pcfoot"><span class="pcgap">${postReady(p)?'<span class=\"rdy\">✓ ready to approve</span>':'<span class=\"muted\">'+postGaps(p).length+' to add before approving</span>'}</span></div>`:''}
+      ${p.status==='draft'?`<div class="pcfoot"><span class="pcgap">${_iss.length?'<span class=\"muted\">'+_iss.length+' to fix before approving</span>':'<span class=\"rdy\">✓ ready to approve</span>'}</span></div>`:''}
     </div>`;
   thumbInto(card.querySelector('img'),mm[0]&&mm[0].id);
   card.style.position='relative';
-  const rm=el('button','pcdel','✕');rm.title='Remove this post';
+  if(_iss.length)card.classList.add('needsfix');
+  const rm=el('button','pcdel','✕');rm.title='Move this post to Trash';
   rm.onclick=(e)=>{e.stopPropagation();
-    const snap=JSON.parse(JSON.stringify(p));
-    poolReleaseForPost(p); delPostRec(p.id); rerenderCal();
-    toastUndo('Post removed — photos back in your content',function(){
-      ST.posts=socPosts().concat([snap]); poolSetStatus((snap.media||[]).map(m=>m.id),'used'); commit(); rerenderCal(); toast('Post restored');
+    p.trashedAt=Date.now(); logActivity('moved a '+(p.status==='approved'?'post':'draft')+' to trash'+(p.town?' · '+p.town:'')); savePost(p); rerenderCal();
+    toastUndo('Moved to Trash — restorable for 30 days',function(){
+      var post=postById(p.id)||p; delete post.trashedAt; untombstoneIds(post.id); savePost(post); rerenderCal(); toast('Restored');
     });
   };
   card.appendChild(rm);
@@ -7059,13 +7129,13 @@ function cadenceBanner(){
 let CAL_FILTER='all';
 /* Ruth's ready-to-post pool */
 function ruthQueue(v){
-  const ready=socPosts().filter(p=>p.status==='approved').sort((a,b)=>(a.date||'~').localeCompare(b.date||'~'));
+  const ready=socPosts().filter(p=>p.status==='approved'&&!p.trashedAt).sort((a,b)=>(a.date||'~').localeCompare(b.date||'~'));
   const posted=socPosts().filter(p=>p.status==='posted').length;
   const q=el('div','card pad');
   q.innerHTML=`<div class="sec-title"><div class="chip">📤</div><div><h3>Ready to post</h3><small><b>${ready.length}</b> waiting to post${posted?` · <b>${posted}</b> posted ✓`:''}</small></div></div>
     <p class="muted" style="font-size:12.5px;margin:2px 0 6px">Copy → post → ✅ Mark as posted.</p>`;
   if(!ready.length){
-    const drafts=socPosts().filter(p=>p.status&&p.status!=='posted'&&p.status!=='approved').length;
+    const drafts=socPosts().filter(p=>p.status&&p.status!=='posted'&&p.status!=='approved'&&!p.trashedAt).length;
     const ctx = drafts ? `💡 ${drafts} waiting on Sebastian’s approval.` : '🎉 All caught up.';
     const emp=el('div');emp.style.marginTop='4px';
     emp.innerHTML=`<p class="muted">${ctx}</p>`;
@@ -7700,7 +7770,8 @@ function socLibrary(v){
   }
 
   // ---- POSTS: drafts + waiting queue (posted ones move to "Recently posted") ----
-  const active=socPosts().filter(p=>p.status!=='posted');
+  if(!window._wgTrashSwept){window._wgTrashSwept=1;try{sweepTrash();}catch(e){}}
+  const active=socPosts().filter(p=>p.status!=='posted'&&!p.trashedAt);
   const byNewest=(a,b)=>((b._ct||_tsFromId(b.id)||b._ut||0)-(a._ct||_tsFromId(a.id)||a._ut||0)); // newest first — stable order, not the random array/merge order
   const fbDrafts=active.filter(p=>p.status==='draft'&&p.platform!=='li').sort(byNewest);
   const fbQueued=active.filter(p=>p.status==='approved'&&p.platform!=='li').sort(byNewest);
@@ -7733,6 +7804,7 @@ function socLibrary(v){
   // "Your posts" sits directly ABOVE "Your content" so drafts are front-and-center (not buried at the bottom)
   if(poolCard && poolCard.parentNode===v){ v.insertBefore(postsCard, poolCard); } else { v.appendChild(postsCard); }
   v.appendChild(contentHealthCard());
+  var _tc=trashCard();if(_tc)v.appendChild(_tc);
   v.appendChild(activityCard());
 }
 /* social-calendar.html (if visited directly) mirrors Home */
@@ -7834,15 +7906,16 @@ function readyCard(p){
         : `<div class="rcloc">📍 <b>Location: ${esc(p.town||'—')}, PA</b> — tag it on IG/FB.</div>`}
     </div>`;
   fillMediaRoles(p);                 // make sure Drive photos show their Before/After labels
+  applyMediaOrd(p);                  // preview in the exact saved order — never regrouped by label
   const mm=postMedia(p);
   thumbInto(card.querySelector('img'),mm[0]&&mm[0].id);
-  if(mm[0]){const rcimg=card.querySelector('.rcimg');rcimg.style.cursor='pointer';rcimg.title='Tap to preview';rcimg.onclick=()=>openMediaPreview(mm[0].id,mm[0].name);}
+  if(mm[0]){const rcimg=card.querySelector('.rcimg');rcimg.style.cursor='pointer';rcimg.title='Tap to preview';rcimg.onclick=()=>openMediaPreview(mm[0].id,mm[0].name,mm.map(function(x){return {id:x.id,name:x.name};}));}
   // multi-media: show every photo in order with Before/After labels so Ruth posts them right
   if(mm.length>1){
     const body=card.querySelector('.rcbody');
     const sf=el('div','rcfield');sf.innerHTML='<label>Photos — post in this order'+(mm.some(m=>m.role)?' (labels shown)':'')+'</label>';
     const strip=el('div','rcstrip');
-    mm.forEach((m,i)=>{const t=el('div','rcthumb'+(m.role?(' '+m.role):'')+(m.failedToPublish?' missing':''));const im=document.createElement('img');im.style.display='none';im.addEventListener('load',()=>im.style.display='block');if(VTHUMB[m.id])im.src=VTHUMB[m.id];else thumbInto(im,m.id);t.appendChild(im);t.appendChild(el('span','rcnum',String(i+1)));if(m.role)t.appendChild(el('span','rcrolebadge '+m.role,m.role==='before'?'BEFORE':m.role==='during'?'DURING':'AFTER'));if(m.failedToPublish)t.appendChild(el('span','rcmiss',m.skipReason==='video'?'▶ video':'⚠ missing'));t.onclick=()=>openMediaPreview(m.id,m.name);strip.appendChild(t);});
+    mm.forEach((m,i)=>{const t=el('div','rcthumb'+(m.role?(' '+m.role):'')+(m.failedToPublish?' missing':''));const im=document.createElement('img');im.style.display='none';im.addEventListener('load',()=>im.style.display='block');if(VTHUMB[m.id])im.src=VTHUMB[m.id];else thumbInto(im,m.id);t.appendChild(im);t.appendChild(el('span','rcnum',String(i+1)));if(m.role)t.appendChild(el('span','rcrolebadge '+m.role,m.role==='before'?'BEFORE':m.role==='during'?'DURING':'AFTER'));if(m.failedToPublish)t.appendChild(el('span','rcmiss',m.skipReason==='video'?'▶ video':'⚠ missing'));t.onclick=()=>openMediaPreview(m.id,m.name,mm.map(function(x){return {id:x.id,name:x.name};}));strip.appendChild(t);});
     sf.appendChild(strip);body.insertBefore(sf,body.querySelector('.rcloc'));
   }
   const foot=el('div','rcactions');
@@ -7920,6 +7993,10 @@ function readyCard(p){
   const liBtn=el('button','btn-set','💼 Open LinkedIn');liBtn.title='Copies the caption, then opens the WG LinkedIn page to paste';liBtn.onclick=()=>_copyGo('https://www.linkedin.com/company/window-guardians/');
   foot.appendChild(copyAll);foot.appendChild(dlb);
   foot.appendChild(p.platform==='li'?liBtn:bs);
+  const pull=el('button','btn-set','↩ Pull back to draft');
+  pull.title='Take it out of the queue to fix the caption, then approve again';
+  pull.onclick=()=>{ var post=postById(p.id); if(!post)return; post.status='draft'; logActivity('pulled a post back to draft'+(post.town?' · '+post.town:'')); savePost(post); rerenderCal(); toast('Pulled back to draft'); };
+  foot.appendChild(pull);
   foot.appendChild(done);
   const rb=card.querySelector('.rcbody');rb.appendChild(rem);rb.appendChild(foot);
   return card;
@@ -7995,6 +8072,28 @@ async function cropPending(p){
     var ar=await cropAspect(m.id);
     if(ar==null) continue;               // unreadable → don't block (same as before)
     if(!cropIsStd(ar)) return true;      // odd aspect → must be cropped first
+  }
+  return false;
+}
+/* Is media item m 4:5? SYNC — reads only the cached _CROPAR aspect so cards/badges need no awaits.
+   Returns true (yes, or exempt video), false (definitely not 4:5), or null (aspect not measured yet). */
+function is45Sync(m){
+  if(!m||cropIsVid(m)) return true;
+  if(m.cropped) return m.cropAspect==='4:5';   // a 1:1 or 9:16 tool-crop is NOT 4:5
+  var ar=_CROPAR[m.id];
+  if(ar==null) return null;                    // not decoded yet → unknown
+  return cropIs45(ar);                          // a naturally-4:5 source counts as 4:5
+}
+/* Authoritative async 4:5 gate for Approve — decodes natural aspect for any uncropped photo.
+   Lenient on unreadable photos (same as cropPending) so an offline photo never hard-blocks. */
+async function notAll45(p){
+  var arr=postMedia(p)||[];
+  for(var i=0;i<arr.length;i++){ var m=arr[i];
+    if(!m||cropIsVid(m)) continue;
+    if(m.cropped){ if(m.cropAspect!=='4:5') return true; continue; }
+    var ar=await cropAspect(m.id);
+    if(ar==null) continue;
+    if(!cropIs45(ar)) return true;
   }
   return false;
 }
@@ -8144,9 +8243,12 @@ function openComposer(idOrPost,isNew){
   const box=el('div','cmp-box');
   box.innerHTML=`<div class="cmp-head"><h3>${isNew?'New post':'Edit post'} · Week ${p.week}</h3><button class="cmp-x" id="cmpX">✕</button></div><div class="cmp-body" id="cmpBody"></div>`;
   ov.appendChild(box);document.body.appendChild(ov);
+  // per-session state: activity-log (created/edited) + the live pre-publish checklist
+  var _logKind=isNew?'created':'edited', _logged=false, _dirty=false;
+  var refreshChecklist=function(){};   // becomes real once the Approve button exists (below)
   // auto-save the in-progress post so closing/leaving never loses your typing — it comes back in "Your posts" drafts
-  function composerSaveDraft(){ try{ if(p && p.status!=='posted'){ var has=(p.caption||'').trim()||(Array.isArray(p.media)&&p.media.length)||(p.jobNote||'').trim()||(p.hashtags||'').trim(); if(has){ if(!p.status)p.status='draft'; savePost(p); } } }catch(e){} }
-  let _draftT=null; function scheduleDraft(){ if(p)p._ut=Date.now(); clearTimeout(_draftT); _draftT=setTimeout(composerSaveDraft,1500); } // bump _ut NOW so a mid-edit cloud snapshot can't revert you; debounced save survives navigation/refresh
+  function composerSaveDraft(){ try{ if(p && p.status!=='posted'){ var has=(p.caption||'').trim()||(Array.isArray(p.media)&&p.media.length)||(p.jobNote||'').trim()||(p.hashtags||'').trim(); if(has){ if(!p.status)p.status='draft'; savePost(p); if(_dirty&&!_logged){ _logged=true; try{ logActivity(_logKind+' a '+(p.status==='approved'?'post':'draft')+(p.town?' · '+p.town:'')); }catch(e){} } } } }catch(e){} }
+  let _draftT=null; function scheduleDraft(){ _dirty=true; if(p)p._ut=Date.now(); clearTimeout(_draftT); _draftT=setTimeout(composerSaveDraft,1500); try{refreshChecklist();}catch(e){} } // bump _ut NOW so a mid-edit cloud snapshot can't revert you; debounced save survives navigation/refresh; _dirty gates the 'edited' log to real changes only
   function composerClose(){ clearTimeout(_draftT); composerSaveDraft(); closeComposer(); }
   // The post window NEVER closes from tapping outside — you're typing in here, and an accidental
   // outside-tap (dismissing the keyboard, ending a text highlight) must not nuke your work.
@@ -8154,6 +8256,7 @@ function openComposer(idOrPost,isNew){
   ov.onclick=e=>{ if(e.target===ov)e.stopPropagation(); };
   $('#cmpX').onclick=composerClose;
   const b=$('#cmpBody');
+  const chk=el('div','cmp-checklist');b.appendChild(chk);   // pre-publish checklist, pinned at the top of the composer
 
   // (The "Post type" and "What's this about?" pickers were removed to keep the
   //  composer simple. Posts no longer carry a category. p.type is kept for media handling.)
@@ -8216,7 +8319,8 @@ function openComposer(idOrPost,isNew){
       cell.appendChild(img);cell.appendChild(ph);cell.appendChild(x);
       cell.dataset.mid=m.id;
       if(arr.length>1){ // carousel → drag the handle to set the posting order Ruth follows
-        cell.appendChild(el('span','medorder',(i+1)+''));
+        cell.appendChild(el('span','medorder'+(i===0?' iscover':''),(i+1)+''));
+        if(i>0){ const cov=el('button','medcover','★'); cov.title='Make cover (move to the front)'; cov.onclick=(e)=>{e.stopPropagation();p.media.splice(i,1);p.media.unshift(m);stampMediaOrd(p);scheduleDraft();renderMedia();}; cell.appendChild(cov); }
         const grip=el('div','medgrip','⠿ drag');
         attachMediaDrag(grip,cell);
         cell.appendChild(grip);
@@ -8240,7 +8344,7 @@ function openComposer(idOrPost,isNew){
         // aspect badge — 4:5 / 1:1 / 9:16 / uncropped
         const asp=el('span','medasp'+(m.cropped?' set':''), m.cropped?_asp:'uncropped');
         cell.appendChild(asp);
-        if(!m.cropped){ cropAspect(m.id).then(ar=>{ if(ar!=null&&!cropIsStd(ar)){ cell.classList.add('needcrop'); crp.classList.add('need'); } }); }
+        if(!m.cropped){ cropAspect(m.id).then(ar=>{ if(ar!=null&&!cropIsStd(ar)){ cell.classList.add('needcrop'); crp.classList.add('need'); } try{refreshChecklist();}catch(e){} }); }
       }
       grid.appendChild(cell);
     });
@@ -8373,14 +8477,16 @@ function openComposer(idOrPost,isNew){
 
   // footer
   const foot=el('div','cmp-foot');
-  if(!isNew){const del=el('button','btn-set danger','Delete');del.onclick=async()=>{const ok=await uiConfirm('It’s removed everywhere (drafts + queue). The photos go back to your content so you can reuse them.',{title:'Delete this post?',confirmText:'Delete',danger:true});if(ok){poolReleaseForPost(p);delPostRec(p.id);closeComposer();rerenderCal();toast('Post deleted — photos back in your content')}};foot.appendChild(del);}
+  if(!isNew){const del=el('button','btn-set danger','Delete');del.onclick=async()=>{const ok=await uiConfirm('It moves to Trash for 30 days — Restore it any time from “Your posts”. The photos stay attached.',{title:'Delete this post?',confirmText:'Move to Trash',danger:true});if(ok){p.trashedAt=Date.now();logActivity('moved a '+(p.status==='approved'?'post':'draft')+' to trash'+(p.town?' · '+p.town:''));savePost(p);closeComposer();rerenderCal();toast('Moved to Trash — restore from Your posts for 30 days')}};foot.appendChild(del);}
   const spacer=el('div');spacer.style.flex='1';foot.appendChild(spacer);
   const save=el('button','btn-set','Save draft');save.onclick=async()=>{if(await cropPending(p)){toast('Crop every photo to 4:5, 1:1, or 9:16 first.');return;}const wasAppr=(p.status==='approved');p.status=p.status==='posted'?'posted':(wasAppr?'approved':'draft');if(wasAppr){save.disabled=true;toast('Saving + syncing photos…');try{await pTimeout(publishPostMedia(p),90000,'photo sync');}catch(e){save.disabled=false;toast('Photo sync was slow — saved as draft. Try Approve again. '+((e&&e.message)||''));}}savePost(p);closeComposer();rerenderCal();toast('Saved')};
   const appr=el('button','btn-set primary',p.status==='approved'?'✓ Approved — save':'Approve & send to queue');
   appr.onclick=async()=>{
     if(appr.disabled)return;
     const g=postGaps(p);if(g.length){toast('Add '+g.join(', ')+' before approving');return}
+    const _iss=postIssues(p);if(_iss.length){toast('Fix first: '+_iss[0]);return}
     if(await cropPending(p)){toast('Crop every photo to 4:5, 1:1, or 9:16 first.');return}
+    if(await notAll45(p)){toast('Crop every photo to 4:5 before approving.');return}
     const _aplbl=appr.textContent; appr.disabled=true; appr.textContent='⏳ Working…'; toast('Sharing photos to the team…');
     const reEnable=()=>{ appr.disabled=false; appr.textContent=_aplbl; }; // guarantee the button never stays frozen
     let r=null;
@@ -8401,6 +8507,15 @@ function openComposer(idOrPost,isNew){
     }catch(e){ reEnable(); toast('Approve hit a snag — try again. '+((e&&e.message)||'')); }
   };
   foot.appendChild(save);foot.appendChild(appr);
+  if(p.status==='approved'){ const pull=el('button','btn-set','↩ Pull back to draft'); pull.title='Take it out of the queue to fix the caption, then approve again'; pull.onclick=()=>{ p.status='draft'; logActivity('pulled a post back to draft'+(p.town?' · '+p.town:'')); savePost(p); closeComposer(); rerenderCal(); toast('Pulled back to draft'); }; foot.appendChild(pull); }
+  // real checklist painter: repaints the top panel and blocks Approve until the draft is clean
+  refreshChecklist=function(){
+    var iss=(typeof postIssues==='function')?postIssues(p):[];
+    if(!iss.length){ chk.className='cmp-checklist ok'; chk.textContent='✓ Ready to approve'; }
+    else { chk.className='cmp-checklist bad'; chk.innerHTML='<h4>Fix before approving</h4><ul>'+iss.map(function(s){return '<li>'+esc(s)+'</li>';}).join('')+'</ul>'; }
+    if(p.status!=='approved'){ appr.disabled=(iss.length>0); appr.classList.toggle('blocked',iss.length>0); }
+  };
+  refreshChecklist();
   // 💼 Make LinkedIn version — spin off a separate LinkedIn post that reuses these exact photos (no re-download)
   if(p.platform!=='li'){
     const mkli=el('button','btn-set','💼 Make LinkedIn version');

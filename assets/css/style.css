@@ -632,7 +632,7 @@ details.jobgroup.done>summary{background:var(--green-soft)}
 .jp-thumb{width:48px;height:48px;border-radius:8px;object-fit:cover;display:none;flex:0 0 auto;background:var(--line)}
 /* Ruth: ordered, labeled media strip on a ready post */
 .rcstrip{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
-.rcthumb{position:relative;width:84px;height:84px;border-radius:9px;overflow:hidden;background:var(--bg);border:1px solid var(--line2);cursor:pointer}
+.rcthumb{position:relative;width:84px;height:105px;border-radius:9px;overflow:hidden;background:var(--bg);border:1px solid var(--line2);cursor:pointer}/* 4:5 feed frame */
 .rcthumb img{width:100%;height:100%;object-fit:cover}
 .rcnum{position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#000a;color:#fff;font-size:10px;font-weight:800;display:grid;place-items:center}
 .rcrolebadge{position:absolute;left:0;right:0;bottom:0;text-align:center;font-size:10px;font-weight:800;letter-spacing:.04em;color:#fff;padding:2px 0}
@@ -699,7 +699,7 @@ details.jobgroup.done>summary{background:var(--green-soft)}
 /* Ruth's ready cards */
 .readycard{display:flex;gap:14px;border-top:1px solid var(--line);padding:14px 0}
 .readycard:first-of-type{border-top:none}
-.rcimg{position:relative;width:120px;height:120px;flex:0 0 auto;border-radius:10px;overflow:hidden;background:linear-gradient(135deg,var(--bg),#e9eef6);display:grid;place-items:center}
+.rcimg{position:relative;width:120px;height:150px;flex:0 0 auto;border-radius:10px;overflow:hidden;background:linear-gradient(135deg,var(--bg),#e9eef6);display:grid;place-items:center}/* 4:5 feed frame */
 .rcimg img{width:100%;height:100%;object-fit:cover}
 .rcbody{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px}
 .rcfield{position:relative;background:var(--bg);border:1px solid transparent;border-radius:8px;padding:8px 10px}
@@ -708,6 +708,28 @@ details.jobgroup.done>summary{background:var(--green-soft)}
 .copybtn{position:absolute;top:8px;right:8px;font-size:11px;font-weight:700;background:var(--navy);color:#fff;border:none;border-radius:7px;padding:4px 9px;cursor:pointer}
 .rcnote{font-size:13px;color:var(--ink2);background:var(--amber-soft);border-radius:8px;padding:7px 10px}
 .rcactions{display:flex;gap:8px;flex-wrap:wrap}
+/* ===== Pre-publish checklist, warning badge, make-cover, trash (2026-12-17) ===== */
+.cmp-checklist{border-radius:10px;padding:10px 12px;margin:0 0 16px;font-size:13px;line-height:1.5}
+.cmp-checklist:empty{display:none}
+.cmp-checklist.ok{background:var(--green-soft);border:1px solid #bfe3cc;color:#137333;font-weight:700}
+.cmp-checklist.bad{background:var(--red-soft);border:1px solid #f0c3c3;color:#a12a2a}
+.cmp-checklist h4{margin:0 0 4px;font-size:12px;font-weight:800;letter-spacing:.04em;text-transform:uppercase}
+.cmp-checklist ul{margin:0;padding-left:18px}
+.cmp-checklist li{margin:2px 0}
+.btn-set.blocked,.btn-set.primary.blocked{opacity:.45;cursor:not-allowed;filter:grayscale(.35)}
+.pcbadge{position:absolute;top:6px;left:6px;background:var(--red,#cf3b3b);color:#fff;font-size:11px;font-weight:800;padding:2px 7px;border-radius:999px;z-index:3;box-shadow:0 1px 3px #0005}
+.postcard.needsfix .pcimg{box-shadow:inset 0 0 0 2px var(--red,#cf3b3b)}
+.medcell .medcover{position:absolute;top:4px;left:30px;z-index:5;min-width:22px;height:22px;border-radius:11px;background:rgba(17,21,27,.72);color:#fff;border:0;font-size:12px;font-weight:800;cursor:pointer;padding:0 5px;line-height:22px;box-shadow:0 1px 3px #0006}
+.medcell .medcover:hover{background:var(--orange,#f15a24)}
+.medcell .medorder.iscover{background:var(--green,#1f9d57)}
+.trashrow{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:9px 2px;border-bottom:1px solid var(--line,#eef)}
+.trashrow:last-child{border-bottom:0}
+.trashinfo{min-width:0;flex:1}
+.trashtown{font-size:13px;font-weight:700;color:var(--ink)}
+.trashcap{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trashmeta{font-size:11px}
+.trashacts{display:flex;gap:6px;flex:0 0 auto;flex-wrap:wrap;justify-content:flex-end}
+.trashacts .btn-set{font-size:12px;padding:5px 9px}
 /* composer modal */
 .cmp-ov{position:fixed;inset:0;z-index:70;background:#0b1830cc;display:flex;align-items:center;justify-content:center;padding:24px}
 /* Compact modal: header fixed on top, body scrolls INSIDE, footer pinned at the bottom — so
