@@ -1136,6 +1136,14 @@ const SOCIAL_AUDIT={
    BACKEND HOOK: posts → a `social_posts` table; media → app_files.
    ============================================================ */
 const SOC_TOWNS=['Langhorne','Newtown','Yardley','Lower Makefield','Richboro','Holland','Feasterville','Somerton'];
+// Towns Sebastian adds grow the list; stored as a synced map on the social program (see _MERGE_MAPS) so Ruth/Bogdan see them too.
+function customTowns(){ try{ var s=(S.prog&&S.prog.social)||{}; var m=s.customTowns; return (m&&typeof m==='object')?Object.keys(m).filter(function(k){return m[k];}):[]; }catch(e){ return []; } }
+function allTowns(){ var out=SOC_TOWNS.slice(); customTowns().forEach(function(t){ if(t&&out.indexOf(t)<0)out.push(t); }); return out; }
+function isAllowedTown(t){ t=(t||'').trim(); return !!t && allTowns().indexOf(t)>=0; }
+function addCustomTown(name){ name=(name||'').trim(); if(!name)return ''; if(SOC_TOWNS.indexOf(name)>=0)return name; try{ var s=(S.prog&&S.prog.social); if(s){ if(!s.customTowns||typeof s.customTowns!=='object')s.customTowns={}; if(!s.customTowns[name]){ s.customTowns[name]=1; commit(); } } }catch(e){} return name; }
+// Approx coords of the listed towns, so an OFF-LIST GPS town (e.g. "Haddon") maps to the nearest town on the list instead of being silently used.
+var TOWN_COORDS={ 'Langhorne':[40.1746,-74.9224],'Newtown':[40.2290,-74.9366],'Yardley':[40.2454,-74.8460],'Lower Makefield':[40.2290,-74.8460],'Richboro':[40.2140,-75.0010],'Holland':[40.2176,-74.9830],'Feasterville':[40.1507,-75.0199],'Somerton':[40.1240,-75.0230] };
+function nearestListedTown(lat,lng){ if(typeof lat!=='number'||typeof lng!=='number'||typeof gdDist!=='function')return ''; var best='',bd=1e9; SOC_TOWNS.forEach(function(t){ var c=TOWN_COORDS[t]; if(!c)return; var d=gdDist(lat,lng,c[0],c[1]); if(d<bd){bd=d;best=t;} }); return best; }
 const SOC_PILLARS=[
   {id:'portfolio',icon:'🛠️',t:'Portfolio',d:'The work itself — before/after, clean installs, craftsmanship, the towns you serve.'},
   {id:'edu',icon:'🎓',t:'Education',d:'Quick tips + what homeowners should know before replacing windows or doors.'},
@@ -3601,6 +3609,7 @@ function postIssues(p){
   if(/@/.test(cap))out.push('Remove “@” from the caption (tag people when you post, not in the text)');
   if(!isLi && !(p.hashtags||'').trim())out.push('Add hashtags');
   if(!(p.platform||'').trim() && !Object.values(p.platforms||{}).some(Boolean))out.push('Pick at least one platform');
+  if(!(p.town||'').trim())out.push('Pick a town');
   if(photos.length && photos[0].role==='before')out.push('First photo is a BEFORE — lead with the finished look');
   if(photos.length && photos.every(function(m){return m.role==='before';}))out.push('Every photo is a BEFORE — add an AFTER');
   var bad=photos.filter(function(m){return is45Sync(m)===false;}).length;
@@ -3805,7 +3814,7 @@ var _MERGE_ARRAYS=['posts','pool','bajobs','blogs','sprints','sprintTasks','seoM
    _ct before it can ever reach the shared doc. */
 function stampCts(){ try{ var prog=S.prog||{}; Object.keys(prog).forEach(function(pid){ var sl=prog[pid]||{}; _MERGE_ARRAYS.forEach(function(k){ var arr=sl[k]; if(Array.isArray(arr))arr.forEach(function(r){ if(r&&r.id&&typeof r._ct!=='number'){ r._ct=_tsFromId(r.id)||Date.now(); } }); }); }); }catch(e){} }
 // maps where we keep the union of keys (remote value wins per key)
-var _MERGE_MAPS=['tasks','kpis','deliv','townFacts','pb','pbDue','pbRolled','dueOverride','driveDeleted'];
+var _MERGE_MAPS=['tasks','kpis','deliv','townFacts','pb','pbDue','pbRolled','dueOverride','driveDeleted','customTowns'];
 function mergeProg(remoteProg,sinceTs){
   if(!remoteProg||typeof remoteProg!=='object')return S.prog;
   var localProg=S.prog||{}, merged={};
@@ -7986,6 +7995,25 @@ function readyCard(p){
   const _copyGo=(url)=>{ try{ copyOut(((p.caption||'')+(p.hashtags?('\n\n'+p.hashtags):'')).trim(),'Caption + hashtags'); }catch(e){} window.open(url,'_blank','noopener'); };
   const bs=el('button','btn-set','🗂 Business Suite');bs.title='Posts to FB + IG — copies the caption, then opens Business Suite';
   bs.onclick=()=>_copyGo('https://business.facebook.com/latest/home');
+  // 📦 Copy for Meta — one tap: caption + hashtags to the clipboard AND the cropped photos as a numbered zip (01, 02…) in post order, so Meta Business Suite gets them in the right order
+  const metaBtn=el('button','btn-set','📦 Copy for Meta');
+  metaBtn.title='Copies the caption + hashtags and downloads the cropped photos (numbered 01, 02… in post order) as a zip for Meta Business Suite';
+  metaBtn.onclick=async()=>{
+    try{ await copyOut(((p.caption||'')+(p.hashtags?('\n\n'+p.hashtags):'')).trim(),'Caption + hashtags'); }catch(e){}
+    var photos=postMedia(p).filter(function(m){return m&&!cropIsVid(m);});
+    if(!photos.length){ toast('Caption copied — but this post has no photos to zip for Meta'); return; }
+    metaBtn.disabled=true; var _l=metaBtn.textContent; metaBtn.textContent='Zipping '+photos.length+' photo'+(photos.length>1?'s':'')+'…';
+    var res; try{ res=await gatherPostFiles(photos); }catch(e){ res={files:[],miss:photos.length}; }
+    var files=res.files||[], miss=res.miss||0;
+    if(!files.length){ metaBtn.disabled=false; metaBtn.textContent=_l; toast('Photos haven’t synced to this device yet — refresh, wait ~10s, then tap again. (Caption is copied.)'); return; }
+    try{
+      var entries=files.map(function(f,i){ var ext=((f.name||'').match(/\.[a-z0-9]+$/i)||['.jpg'])[0]; return {name:(i+1<10?'0':'')+(i+1)+ext, blob:f}; }); // 01,02,03… = exact post order for Meta
+      var tw=((p.town||'').replace(/[^a-z0-9]+/gi,'_').replace(/^_+|_+$/g,''))||'post';
+      var zip=await buildZip(entries); var u=URL.createObjectURL(zip); var a=document.createElement('a'); a.href=u; a.download='WG_'+tw+'_Meta_'+files.length+'photo'+(files.length>1?'s':'')+'.zip'; a.style.display='none'; document.body.appendChild(a); a.click(); setTimeout(function(){try{a.remove();URL.revokeObjectURL(u);}catch(e){}},20000);
+      toast('Caption copied + '+files.length+' photo'+(files.length>1?'s':'')+' zipped in order (01, 02…) — paste the caption and upload the zip to Meta'+(miss?(' · '+miss+' not synced yet'):''));
+    }catch(e){ toast('Couldn’t build the Meta zip — try again. (Caption is copied.)'); }
+    metaBtn.disabled=false; metaBtn.textContent=_l;
+  };
   // 🏷️ Tag reminder — the one thing she must do by hand on every post
   const rem=el('div','rcremind');
   if(p.platform==='li'){
@@ -7997,6 +8025,7 @@ function readyCard(p){
   }
   const liBtn=el('button','btn-set','💼 Open LinkedIn');liBtn.title='Copies the caption, then opens the WG LinkedIn page to paste';liBtn.onclick=()=>_copyGo('https://www.linkedin.com/company/window-guardians/');
   foot.appendChild(copyAll);foot.appendChild(dlb);
+  if(p.platform!=='li')foot.appendChild(metaBtn);
   foot.appendChild(p.platform==='li'?liBtn:bs);
   const pull=el('button','btn-set','↩ Pull back to draft');
   pull.title='Take it out of the queue to fix the caption, then approve again';
@@ -8270,10 +8299,12 @@ function openComposer(idOrPost,isNew){
   // town (Ruth gets the "how to add the location" steps in her queue + guide)
   const tf=el('div','cmp-field');tf.innerHTML='<label>Town</label>';
   // auto-fill the town from the photos' GPS-derived town so Sebastian doesn't retype it
-  if(!p.town){ let _mt=''; postMedia(p).forEach(function(mm){ if(_mt)return; var pm=(typeof socPool==='function')?socPool().find(function(x){return x.id===mm.id;}):null; if(pm&&pm.town)_mt=pm.town; }); if(_mt)p.town=_mt; }
-  const sel=el('select','cmp-in');{const ph=document.createElement('option');ph.value='';ph.textContent='— Pick a town —';if(!p.town)ph.selected=true;sel.appendChild(ph);}SOC_TOWNS.forEach(t=>{const o=document.createElement('option');o.value=t;o.textContent=t;if(t===p.town)o.selected=true;sel.appendChild(o)});
-  if(p.town && SOC_TOWNS.indexOf(p.town)<0){const o=document.createElement('option');o.value=p.town;o.textContent=p.town;o.selected=true;sel.appendChild(o);} // a GPS town outside the core list
-  sel.onchange=()=>{p.town=sel.value;scheduleDraft();};tf.appendChild(sel);b.appendChild(tf);
+  if(!p.town){ let _mt='', _ml=null, _mlng=null; postMedia(p).forEach(function(mm){ if(_mt)return; var pm=(typeof socPool==='function')?socPool().find(function(x){return x.id===mm.id;}):null; if(pm&&pm.town){ _mt=pm.town; if(typeof pm.lat==='number'){_ml=pm.lat;_mlng=pm.lng;} } }); if(_mt){ if(isAllowedTown(_mt))p.town=_mt; else { var _sug=nearestListedTown(_ml,_mlng); if(_sug)p.town=_sug; } } } // never auto-use an off-list GPS town — map it to the nearest listed town (that's how "Haddon" slipped in); else leave blank for the required-town prompt
+  const sel=el('select','cmp-in');
+  function rebuildTownSel(){ sel.innerHTML=''; var ph=document.createElement('option');ph.value='';ph.textContent='— Pick a town —';if(!p.town)ph.selected=true;sel.appendChild(ph); allTowns().forEach(function(t){var o=document.createElement('option');o.value=t;o.textContent=t;if(t===p.town)o.selected=true;sel.appendChild(o);}); if(p.town && allTowns().indexOf(p.town)<0){var o2=document.createElement('option');o2.value=p.town;o2.textContent=p.town+' (off-list)';o2.selected=true;sel.appendChild(o2);} var oa=document.createElement('option');oa.value='__add__';oa.textContent='＋ Add town…';sel.appendChild(oa); } // keep a legacy off-list town as its own option so existing posts aren't changed
+  rebuildTownSel();
+  sel.onchange=async()=>{ if(sel.value==='__add__'){ var nm=await uiPrompt('Add a town to the list (it syncs to the whole team).','',{title:'Add town',placeholder:'e.g. Doylestown',confirmText:'Add'}); nm=(nm||'').trim(); if(nm){ addCustomTown(nm); p.town=nm; } rebuildTownSel(); scheduleDraft(); return; } p.town=sel.value; scheduleDraft(); };
+  tf.appendChild(sel);b.appendChild(tf);
 
   // media
   const mf=el('div','cmp-field');mf.innerHTML='<label>Media</label>';
