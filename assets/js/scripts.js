@@ -3587,6 +3587,7 @@ function postGaps(p){
   if(!(p.caption||'').trim())g.push('caption');
   if(p&&p.platform!=='li' && !(p.hashtags||'').trim())g.push('hashtags'); // LinkedIn posts don't need a hashtag stack — never block approve on it
   if(!(p.platform||'').trim() && !Object.values(p.platforms||{}).some(Boolean))g.push('platform'); // accept the current single `platform` field (composer was simplified from a `platforms` multi-select) — this was silently blocking every Approve
+  if(!(p.town||'').trim())g.push('a town'); // town now required to Approve — keep postReady/aiSuggest/"ready to approve" in step with the Approve gate (postIssues), so the weekly nudge never says "approve them" on a town-less post
   // date is intentionally optional — post any day, just stay consistent
   return g;
 }
@@ -7090,7 +7091,7 @@ function postCard(p){
   const plats=SOC_PLATFORMS.filter(x=>p.platforms&&p.platforms[x.id]).map(x=>x.t[0]).join(' ');
   const cap=(p.caption||'').trim();
   const mm=postMedia(p);
-  const _iss=(p.status!=='posted'&&typeof postIssues==='function')?postIssues(p):[];
+  const _iss=(p.status==='draft'&&typeof postIssues==='function')?postIssues(p):[]; // badge/needsfix only on DRAFTS — never retro-flag already-approved/queued posts (e.g. a legacy blank/off-list town)
   card.innerHTML=`<div class="pcimg"><img alt="" style="display:none"><span class="pcph">${pl?pl.icon:ty.icon}</span><span class="pctype">${ty.icon} ${esc(ty.t)}</span>${mm.length>1?`<span class="pccount">📎 ${mm.length}</span>`:''}${_iss.length?`<span class="pcbadge" title="${esc(_iss.join(' · '))}">⚠ ${_iss.length}</span>`:''}</div>
     <div class="pcbody">
       <div class="pcmeta">${p.platform==='li'?'<span class="pchip" style="background:#eef3fb;color:#0a66c2">💼 LinkedIn</span>':''}${pl?`<span class="pchip">${pl.icon} ${esc(pl.t)}</span>`:''}${statusPill(p.status)}</div>
@@ -8006,6 +8007,12 @@ function readyCard(p){
     var res; try{ res=await gatherPostFiles(photos); }catch(e){ res={files:[],miss:photos.length}; }
     var files=res.files||[], miss=res.miss||0;
     if(!files.length){ metaBtn.disabled=false; metaBtn.textContent=_l; toast('Photos haven’t synced to this device yet — refresh, wait ~10s, then tap again. (Caption is copied.)'); return; }
+    if(miss){ // some photos didn't fetch — don't silently hand Ruth an incomplete, resequenced carousel
+      metaBtn.disabled=false; metaBtn.textContent=_l;
+      var okGo=await uiConfirm(miss+' photo'+(miss>1?'s':'')+' on this post haven’t synced to this device, so the Meta zip would be MISSING '+(miss>1?'them':'it')+' and the carousel would be incomplete. Better: cancel, refresh, wait ~10s, then tap again. Zip the '+files.length+' that did sync anyway?',{title:'Some photos haven’t synced',confirmText:'Zip anyway',danger:true});
+      if(!okGo){ toast('Cancelled — caption is still copied. Refresh and retry to get all photos.'); return; }
+      metaBtn.disabled=true; metaBtn.textContent='Zipping '+files.length+' photo'+(files.length>1?'s':'')+'…';
+    }
     try{
       var entries=files.map(function(f,i){ var ext=((f.name||'').match(/\.[a-z0-9]+$/i)||['.jpg'])[0]; return {name:(i+1<10?'0':'')+(i+1)+ext, blob:f}; }); // 01,02,03… = exact post order for Meta
       var tw=((p.town||'').replace(/[^a-z0-9]+/gi,'_').replace(/^_+|_+$/g,''))||'post';
