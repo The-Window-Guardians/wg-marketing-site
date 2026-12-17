@@ -577,6 +577,7 @@ details.jobgroup.done>summary{background:var(--green-soft)}
 .rolepill.none{background:#000a}
 .rolepill.before{background:var(--blue)}
 .rolepill.after{background:var(--orange)}
+.rolepill.during{background:#f2c21d;color:#5a4500}
 .poolcell .postedtag{position:absolute;top:5px;left:5px;background:var(--green,#1f9d57);color:#fff;font-size:10px;font-weight:800;letter-spacing:.05em;border-radius:5px;padding:2px 6px;z-index:2}
 .poolcell .reusebtn{position:absolute;left:0;right:0;bottom:0;border:none;background:#0c1c3dcc;color:#fff;font-size:11px;font-weight:800;padding:5px 0;cursor:pointer;z-index:3}
 .poolcell .reusebtn:hover{background:var(--green,#1f9d57)}

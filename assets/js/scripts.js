@@ -8193,9 +8193,10 @@ function openComposer(idOrPost,isNew){
       // Before/After tag — Drive photos arrive unlabeled; let Sebastian set it here so Ruth posts them right
       const isVidCell=/\.(mp4|mov|m4v|webm)$/i.test(m.name||'');
       if(!isVidCell){
-        const pill=el('button','rolepill '+(m.role||'none'), m.role==='before'?'BEFORE':m.role==='after'?'AFTER':'＋ tag');
-        pill.title='Tap to label Before / After';
-        pill.onclick=(e)=>{e.stopPropagation();m.role=(!m.role)?'before':m.role==='before'?'after':'';renderMedia();};
+        const _rlab={before:'BEFORE',during:'DURING',after:'AFTER'};
+        const pill=el('button','rolepill '+(m.role||'none'), _rlab[m.role]||'＋ tag');
+        pill.title='Tap to label Before / During / After';
+        pill.onclick=(e)=>{e.stopPropagation();const _rc=['','before','during','after'];m.role=_rc[(_rc.indexOf(m.role||'')+1)%_rc.length];scheduleDraft();renderMedia();}; // cycle none→Before→During→After; scheduleDraft persists a lone tag change
         cell.appendChild(pill);
         // 9:16 crop button — Crop (wide photo) / Edit crop (already cropped)
         const crp=el('button','medcrop'+(m.cropped?' done':''), m.cropped?'✂ 9:16':'✂ Crop');
