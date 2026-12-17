@@ -1205,7 +1205,11 @@ function postMedia(p){
   if(!Array.isArray(p.media)){p.media = p.mediaId?[{id:p.mediaId,name:p.mediaName||'attached'}]:[];delete p.mediaId;delete p.mediaName;}
   return p.media;
 }
-function savePost(p){p._ut=Date.now();const arr=socPosts();const i=arr.findIndex(x=>x.id===p.id);if(i>=0)arr[i]=p;else arr.push(p);ST.posts=arr;commit()}
+// Photo order is saved as an explicit per-photo index (ord) so the user's exact drag order is kept and
+// loaded back verbatim — never regrouped by Before/During/After by any re-render, merge, or sync.
+function stampMediaOrd(p){ if(p&&Array.isArray(p.media))p.media.forEach(function(m,i){ if(m)m.ord=i; }); }
+function applyMediaOrd(p){ if(!p||!Array.isArray(p.media)||p.media.length<2)return; if(!p.media.every(function(m){return m&&typeof m.ord==='number';}))return; p.media.sort(function(a,b){return a.ord-b.ord;}); }
+function savePost(p){stampMediaOrd(p);p._ut=Date.now();const arr=socPosts();const i=arr.findIndex(x=>x.id===p.id);if(i>=0)arr[i]=p;else arr.push(p);ST.posts=arr;commit()}
 /* Send an approved post to GoHighLevel via its inbound webhook. Fires the caption + hashtags + context;
    Ruth finishes (attaches the photo from the Post Pack) in GHL Social Planner. text/plain + no-cors so the
    browser can post to the webhook with no CORS preflight. */
@@ -8134,6 +8138,7 @@ async function cropNewItems(items,onDone){
 function openComposer(idOrPost,isNew){
   const p=(typeof idOrPost==='string')?Object.assign({},postById(idOrPost)):idOrPost;
   if(!p)return;
+  applyMediaOrd(p);   // open in the exact saved photo order, never the Before/During/After grouping
   closeComposer();
   const ov=el('div','cmp-ov');ov.id='cmpOv';
   const box=el('div','cmp-box');
@@ -8166,6 +8171,7 @@ function openComposer(idOrPost,isNew){
   const mf=el('div','cmp-field');mf.innerHTML='<label>Media</label>';
   const media=el('div','mediabox');
   let pickerOpen=false; // keep the "Add from your content" library open across add/remove taps
+  let pickQuery='';     // filename / job / town search text — persists across re-renders so adding a photo keeps the search
   const renderMedia=()=>{
     media.innerHTML='';
     fillMediaRoles(p);                 // inherit Before/After from the job/pool first
@@ -8190,12 +8196,15 @@ function openComposer(idOrPost,isNew){
         function up(){
           cell.classList.remove('dragging');
           try{grip.releasePointerCapture(e.pointerId);}catch(_){}
-          grip.removeEventListener('pointermove',move);grip.removeEventListener('pointerup',up);
+          document.removeEventListener('pointermove',move);document.removeEventListener('pointerup',up);document.removeEventListener('pointercancel',up);
           var ids=Array.prototype.map.call(grid.querySelectorAll('.medcell'),function(c){return c.dataset.mid;});
           p.media.sort(function(a,b){return ids.indexOf(a.id)-ids.indexOf(b.id);});
+          stampMediaOrd(p);   // lock the new positions onto each photo so they save + load exactly
           scheduleDraft();renderMedia();
         }
-        grip.addEventListener('pointermove',move);grip.addEventListener('pointerup',up);
+        // listen on document (not the grip) so the drop ALWAYS commits — on phones pointer-capture can drop,
+        // the finger leaves the grip, and a grip-only pointerup never fires → the reorder silently never saves.
+        document.addEventListener('pointermove',move);document.addEventListener('pointerup',up);document.addEventListener('pointercancel',up);
       });
     }
     arr.forEach((m,i)=>{
@@ -8259,34 +8268,43 @@ function openComposer(idOrPost,isNew){
     const labelFor=(open)=> open?'✕ Close':(scoped?('➕ Add from this job'+(jobName?(' — '+jobName):'')):'🗂️ Add from your content');
     const fromBtn=el('button','btn-set',labelFor(pickerOpen));fromBtn.style.marginTop='8px';
     const picker=el('div');picker.style.cssText='margin-top:8px;'+(pickerOpen?'':'display:none');
+    const addCell=(g,m,inPost)=>{
+      const on=inPost.has(m.id);
+      const cell=el('div','medcell'+(on?' sel':''));cell.style.cursor='pointer';
+      const img=el('img','medthumb');img.addEventListener('load',function(){img.style.display='block';}); // <-- without this the thumbnail stays hidden
+      if(VTHUMB[m.id])img.src=VTHUMB[m.id]; else if(m.driveThumb){img.onerror=()=>{img.onerror=null;thumbInto(img,m.id);};img.src=m.driveThumb;} else thumbInto(img,m.id);
+      cell.appendChild(img);cell.appendChild(el('span','medselck','✓'));cell.appendChild(el('div','medname',esc(m.name||'')));
+      cell.onclick=()=>{ if(inPost.has(m.id)){ p.media=postMedia(p).filter(x=>x.id!==m.id); poolSetStatus([m.id],'available'); commit(); scheduleDraft(); renderMedia(); } else { const it={id:m.id,name:m.name}; postMedia(p).push(it); poolSetStatus([m.id],'used'); commit(); scheduleDraft(); renderMedia(); cropNewItems([it],()=>{scheduleDraft();renderMedia();}); } }; // mark used→leaves its job folder; remove→comes back
+      g.appendChild(cell);
+    };
     const fillPicker=()=>{
       picker.innerHTML='';
-      const inPost=new Set(postMedia(p).map(x=>x.id));
-      let avail=poolAvailable().slice().sort((a,b)=>(b.addedAt||0)-(a.addedAt||0));
-      if(scopedNow)avail=avail.filter(inJob);
-      const postItems=postMedia(p).map(x=>socPool().find(z=>z.id===x.id)||{id:x.id,name:x.name}); // ones already on the post (so you can REMOVE them here too)
-      const list=postItems.concat(avail.filter(m=>!inPost.has(m.id))).slice(0,80);
-      if(!list.length){ picker.innerHTML='<div class="muted" style="font-size:12.5px;padding:6px 2px">'+(scopedNow?'No other photos left in this job.':'Library is empty.')+'</div>'; }
-      else {
-        const g=el('div','medgrid');
-        list.forEach(m=>{
-          const on=inPost.has(m.id);
-          const cell=el('div','medcell'+(on?' sel':''));cell.style.cursor='pointer';
-          const img=el('img','medthumb');img.addEventListener('load',function(){img.style.display='block';}); // <-- without this the thumbnail stays hidden
-          if(VTHUMB[m.id])img.src=VTHUMB[m.id]; else if(m.driveThumb){img.onerror=()=>{img.onerror=null;thumbInto(img,m.id);};img.src=m.driveThumb;} else thumbInto(img,m.id);
-          cell.appendChild(img);cell.appendChild(el('span','medselck','✓'));cell.appendChild(el('div','medname',esc(m.name||'')));
-          cell.onclick=()=>{ if(inPost.has(m.id)){ p.media=postMedia(p).filter(x=>x.id!==m.id); poolSetStatus([m.id],'available'); commit(); scheduleDraft(); renderMedia(); } else { const it={id:m.id,name:m.name}; postMedia(p).push(it); poolSetStatus([m.id],'used'); commit(); scheduleDraft(); renderMedia(); cropNewItems([it],()=>{scheduleDraft();renderMedia();}); } }; // mark used→leaves its job folder; remove→comes back
-          g.appendChild(cell);
-        });
-        picker.appendChild(g);
-      }
-      if(scoped){ // small fallback so you can still pull a photo from a different job when you need to
+      // 🔎 Search every job group + the whole library by file name / job / town — so you can pull one exact
+      // shot (e.g. PHOTO-2025-08-17-20-34-25.jpg) into THIS draft, not just the newest 80 or this job's photos.
+      const sb=el('input','cmp-in');sb.type='search';sb.placeholder='🔎 Search photos by file name, job, or town…';sb.value=pickQuery;sb.style.cssText='margin:0 0 8px;font-size:13px';
+      const resWrap=el('div');
+      const renderResults=()=>{
+        resWrap.innerHTML='';
+        const q=(pickQuery||'').trim().toLowerCase();
+        const inPost=new Set(postMedia(p).map(x=>x.id));
+        let avail=poolAvailable().slice().sort((a,b)=>(b.addedAt||0)-(a.addedAt||0));
+        if(q){ const hit=(m)=> ((m.name||'')+' '+(m.cgroup||'')+' '+(m.cname||'')+' '+(m.town||'')+' '+(m.jobNote||'')).toLowerCase().indexOf(q)>=0; avail=avail.filter(hit); } // search spans EVERY job + the whole library, ignoring the job scope
+        else if(scopedNow){ avail=avail.filter(inJob); }
+        const postItems=q?[]:postMedia(p).map(x=>socPool().find(z=>z.id===x.id)||{id:x.id,name:x.name}); // ones already on the post (so you can REMOVE them here too); hidden while searching
+        const list=postItems.concat(avail.filter(m=>!inPost.has(m.id))).slice(0,q?200:80);
+        if(!list.length){ resWrap.innerHTML='<div class="muted" style="font-size:12.5px;padding:6px 2px">'+(q?('No photos match “'+esc(pickQuery.trim())+'”.'):(scopedNow?'No other photos left in this job.':'Library is empty.'))+'</div>'; }
+        else { const g=el('div','medgrid'); list.forEach(m=>addCell(g,m,inPost)); resWrap.appendChild(g); }
+      };
+      sb.addEventListener('input',()=>{ pickQuery=sb.value; renderResults(); });
+      picker.appendChild(sb);picker.appendChild(resWrap);
+      renderResults();
+      if(scoped && !(pickQuery||'').trim()){ // scope toggle only matters when you're not searching
         const tog=el('button','linklike',scopedNow?'Show all my content instead':'◂ Back to just this job');tog.style.cssText='margin-top:8px;font-size:12px';
         tog.onclick=()=>{ scopedNow=!scopedNow; fillPicker(); };
         picker.appendChild(tog);
       }
     };
-    fromBtn.onclick=()=>{ pickerOpen=!pickerOpen; if(pickerOpen){ scopedNow=scoped; fillPicker(); picker.style.display=''; } else { picker.style.display='none'; } fromBtn.textContent=labelFor(pickerOpen); };
+    fromBtn.onclick=()=>{ pickerOpen=!pickerOpen; if(pickerOpen){ scopedNow=scoped; pickQuery=''; fillPicker(); picker.style.display=''; } else { picker.style.display='none'; } fromBtn.textContent=labelFor(pickerOpen); };
     if(pickerOpen)fillPicker();
     media.appendChild(fromBtn);media.appendChild(picker);
     // Before/After posts read backwards if unlabeled — nudge (not a hard block) when tags are missing
