@@ -8036,7 +8036,7 @@ function openComposer(idOrPost,isNew){
   naPaint();
   nf.appendChild(na);nf.appendChild(naStat);b.appendChild(nf);
 
-  // Caption — ONE box: write a ready-to-post caption, OR just tell Claude what you want; then pick an AI mode.
+  // Caption — write a ready-to-post caption.
   const cf=el('div','cmp-field');cf.innerHTML='<label>Caption</label>';
   // This post's platform is fixed when it is created. The AI writes in that platform's voice. (Spin off a LinkedIn twin with the button below.)
   const aiPlatform=(p.platform==='li')?'li':'fb';
@@ -8044,57 +8044,12 @@ function openComposer(idOrPost,isNew){
   ptBanner.innerHTML=(aiPlatform==='li')?'💼 LinkedIn':'📣 Facebook &amp; Instagram';
   cf.appendChild(ptBanner);
   if(p.aiWarn){ const wb=el('div','aiwarn');wb.style.margin='6px 0';wb.innerHTML='⚠️ '+esc(p.aiWarn)+' ';const dx=el('button','linklike','Looks fine — dismiss');dx.onclick=()=>{p.aiWarn='';savePost(p);wb.remove();toast('Dismissed');};wb.appendChild(dx);cf.appendChild(wb); }
-  const ca=el('textarea','cmp-in');ca.rows=4;ca.value=p.caption||'';ca.placeholder='Write your caption… or describe what you want and let Claude write it';
+  const ca=el('textarea','cmp-in');ca.rows=4;ca.value=p.caption||'';ca.placeholder='Write your caption…';
   ca.oninput=()=>{ p.caption=ca.value; const t=detectCity(ca.value); if(t&&t!==p.town){ p.town=t; if(!Array.prototype.some.call(sel.options,o=>o.value===t)){const o=document.createElement('option');o.value=t;o.textContent=t;sel.appendChild(o);} sel.value=t; } scheduleDraft(); };
   cf.appendChild(ca);
-  const caOpts=el('div','sugbox');
-  const fillFallback=(hdrMsg)=>{ const typed=(ca.value||'').trim(); const opts=typed?captionImprove(p):aiCaptionOptions(p); caOpts.appendChild(el('div','sughdr',hdrMsg)); opts.forEach(txt=>{const o=el('button','sugopt',esc(txt));o.onclick=()=>{ca.value=txt;p.caption=txt;scheduleDraft();caOpts.innerHTML='';caOpts.dataset.open='0';toast('Swapped in — tweak as you like')};caOpts.appendChild(o)}); };
-  // One simple caption writer — three tones, each generates 3 options on tap.
-  const caBoldMild=el('button','btn-set ai-draft primary','🔥 Punchy');caBoldMild.title='Witty, edgy, scroll-stopping. ~1¢';
-  const caBold=el('button','btn-set ai-draft','💪 Bolder');caBold.title='Cranked up — more swagger + a wilder angle. ~1¢';
-  const caBoldMax=el('button','btn-set ai-draft','💥 Boldest');caBoldMax.title='Maximum swagger — fearless, still clean. ~1¢';
-  // AUTO: empty caption box = fresh idea; if you've typed a caption, the AI builds on YOUR words. (No toggle.)
-  let aiBusy=false;
-  const ALLB=[caBoldMild,caBold,caBoldMax];
-  const runAI=async(style,workingMsg,edge)=>{
-    if(aiBusy)return;
-    const key=style+(style==='bold'?(':'+(edge==null?1:edge)):'');
-    if(caOpts.dataset.open==='1'&&caOpts.dataset.style===key){caOpts.innerHTML='';caOpts.dataset.open='0';return} // tap the same mode again = close
-    p.caption=ca.value; // use the latest text
-    const useDraft=!!((ca.value||'').trim()); // typed a caption → build on it; empty → fresh idea
-    // GATE 1: never write a finished/after-style post from BEFORE-only photos (deterministic, for marked photos)
-    const _photos=(postMedia(p)||[]).filter(m=>m&&!/\.(mp4|mov|m4v|webm)$/i.test(m.name||'')&&!/^video\//.test(m.type||''));
-    if(_photos.length && _photos.every(m=>m.role==='before')){
-      caOpts.dataset.open='1';caOpts.dataset.style=key;caOpts.innerHTML='';
-      caOpts.appendChild(el('div','aiwarn','⚠️ This post has only BEFORE photos. I won’t write a finished-result post from before-only shots. Add an After (or During) photo, or tap a photo above to mark one AFTER, then try again.'));
-      return;
-    }
-    caOpts.dataset.open='1';caOpts.dataset.style=key;caOpts.innerHTML='';
-    caOpts.appendChild(el('div','sughdr',workingMsg));
-    aiBusy=true;ALLB.forEach(x=>x.disabled=true);
-    let d=null; try{ d=await aiCaptionLive(p,style,useDraft,(style==='bold'?(edge==null?1:edge):1),aiPlatform); }catch(e){ d={error:'net'}; }
-    aiBusy=false;ALLB.forEach(x=>x.disabled=false);
-    if(caOpts.dataset.open!=='1')return; // closed while waiting
-    caOpts.innerHTML='';
-    // GATE 2: the AI flagged before-only / no finished product (catches UNMARKED before photos via vision) — block the post
-    if(d && d.warn && /before[\s-]?only|no (?:after|finished)|needs an after/i.test(d.warn)){
-      caOpts.innerHTML='';
-      caOpts.appendChild(el('div','aiwarn','⚠️ '+esc(d.warn)+' These read as only BEFORE / unfinished photos, so I won’t write a finished-result post. Add or mark an AFTER photo, then try again.'));
-      return;
-    }
-    if(d&&d.options&&d.options.length){
-      if(d.warn)caOpts.appendChild(el('div','aiwarn','⚠️ '+esc(d.warn)));
-      d.options.forEach(txt=>{const o=el('button','sugopt',esc(txt));o.onclick=()=>{ca.value=txt;p.caption=txt;scheduleDraft();caOpts.innerHTML='';caOpts.dataset.open='0';toast('Swapped in — tweak as you like')};caOpts.appendChild(o)});
-    } else { const why=(d&&d.message)?(' ('+d.message+')'):''; fillFallback('⚠️ AI offline'+why+' — built-in suggestions instead:'); }
-  };
-  caBoldMild.onclick=()=>runAI('bold','🔥 Claude is getting bold…',0);
-  caBold.onclick=()=>runAI('bold','😈 Claude is cranking it up…',1);
-  caBoldMax.onclick=()=>runAI('bold','💥 Claude is going FULL unhinged…',2);
-  const boldRow=el('div','sugrow');const blab=el('span','muted','✨ Write my caption:');blab.style.cssText='font-size:12px;align-self:center;margin-right:4px;font-weight:700';boldRow.appendChild(blab);boldRow.appendChild(caBoldMild);boldRow.appendChild(caBold);boldRow.appendChild(caBoldMax);boldRow.appendChild(el('span','aicost','~1¢ · 3 options each'));
-  cf.appendChild(boldRow);cf.appendChild(caOpts);
   b.appendChild(cf);
 
-  // ③ hashtags — smart AI suggestions + reusable groups you can create/edit
+  // ③ hashtags — smart AI suggestions, tailored to the post and the business
   const hf=el('div','cmp-field');hf.innerHTML='<label>Hashtags</label>';
   const ha=el('input','cmp-in');ha.value=p.hashtags||'';ha.placeholder='#WindowGuardians …';ha.oninput=()=>{p.hashtags=ha.value;scheduleDraft();};
   const haAI=el('button','btn-set ai-draft','🤖 Smart hashtags');haAI.title='Claude reads your post and suggests tailored hashtag sets. ~1¢ per tap.';
@@ -8121,7 +8076,6 @@ function openComposer(idOrPost,isNew){
   hf.appendChild(ha);
   const haRow=el('div','sugrow');haRow.appendChild(haAI);haRow.appendChild(el('span','aicost','~1¢ per tap'));
   hf.appendChild(haRow);
-  hf.appendChild(hashGroupPicker(()=>ha.value,(t)=>{ha.value=t;p.hashtags=t;scheduleDraft();}));
   hf.appendChild(haOpts);
   b.appendChild(hf);
 
