@@ -1080,8 +1080,14 @@ input[type="date"].cmp-in,input[type="time"].cmp-in{-webkit-appearance:none;appe
 .crophandle.sw{left:-11px;bottom:-11px;cursor:nesw-resize}
 .crophandle.se{right:-11px;bottom:-11px;cursor:nwse-resize}
 .cropfoot{display:flex;align-items:center;gap:8px;padding:12px 16px;border-top:1px solid var(--line2,#e6e9ef)}
+.croppick{display:flex;gap:8px;padding:10px 16px;border-bottom:1px solid var(--line2,#e6e9ef)}
+.croppk{flex:1;border:1.5px solid var(--line2,#e6e9ef);background:var(--bg,#f4f6fa);border-radius:999px;font-size:13px;font-weight:800;padding:7px 0;cursor:pointer;color:var(--ink2,#6b7380)}
+.croppk.on{background:var(--orange,#f15a24);border-color:var(--orange,#f15a24);color:#fff}
+.croppk:hover:not(.on){border-color:var(--orange,#f15a24)}
 .medcell .medcrop{position:absolute;left:4px;bottom:4px;z-index:6;font-size:11px;font-weight:800;padding:3px 7px;border-radius:999px;border:0;cursor:pointer;background:rgba(17,21,27,.72);color:#fff}
 .medcell .medcrop.need{background:var(--orange,#f15a24);color:#fff}
 .medcell .medcrop.done{background:rgba(19,115,51,.92);color:#fff}
 .medcell.needcrop{outline:3px solid var(--orange,#f15a24);outline-offset:-3px}
+.medcell .medasp{position:absolute;right:4px;bottom:4px;z-index:6;font-size:10px;font-weight:800;letter-spacing:.02em;padding:2px 6px;border-radius:999px;background:rgba(17,21,27,.66);color:#fff}
+.medcell .medasp.set{background:rgba(19,115,51,.92)}
 .bulkcount{font-size:12px;font-weight:800;color:var(--ink2,#6b7380);align-self:center;margin:0 2px}
