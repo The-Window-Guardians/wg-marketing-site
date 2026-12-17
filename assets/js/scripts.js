@@ -2185,7 +2185,7 @@ function auditPickKeep(group){ // which copy to KEEP within a duplicate set
 }
 function auditStats(){
   var pool=socPool();
-  var live=pool.filter(function(m){return m.status!=='archived';});
+  var live=pool.filter(function(m){return m.status!=='archived'&&m.status!=='rejected';}); // rejected = trash, don't count it in the library totals
   var s={total:live.length,available:0,used:0,posted:0,videos:0,gps:0,nogps:0,cloud:0,device:0};
   live.forEach(function(m){
     if(m.status==='available')s.available++; else if(m.status==='used')s.used++; else if(m.status==='posted')s.posted++;
@@ -7378,10 +7378,11 @@ function socLibrary(v){
     const inGroup=()=>items.filter(m=>sel.has(m.id));     // just THIS group's ticked photos
     const pickChosen=()=>{ const pk=inGroup(); return pk.length?pk:items.slice(); }; // ticked-in-this-group, else all of it
     const clearChosen=(arr)=>{ arr.forEach(m=>POOL_SEL.delete(m.id)); };
+    let updBulk=function(){};                            // reset by the bulk-triage bar (Needs sorting + Sorted piles)
     const post=el('button','btn-set primary');
     const updatePost=()=>{const k=inGroup().length;post.textContent=k?('Make this post from '+k+' selected'):('Make this post'+(items.length>1?(' (all '+items.length+')'):''));};
     const grid=el('div','poolgrid');
-    items.forEach(m=>{const cell=buildCell(m,sel,()=>{updatePost();updateMakeBtn();});if(opts.perCell)opts.perCell(cell,m);grid.appendChild(cell);}); // toggle refreshes this group AND the shared "Make a post" bar
+    items.forEach(m=>{const cell=buildCell(m,sel,()=>{updatePost();updateMakeBtn();updBulk();});if(opts.perCell)opts.perCell(cell,m);grid.appendChild(cell);}); // toggle refreshes this group, the shared "Make a post" bar, AND the bulk-triage count
     body.appendChild(grid);
     const foot=el('div','rcactions');
     updatePost();
@@ -7392,6 +7393,23 @@ function socLibrary(v){
     selAll.textContent=(items.length&&items.every(m=>sel.has(m.id)))?'◻ Unselect all':'✓ Select all';
     selAll.onclick=()=>{ const all=items.every(m=>sel.has(m.id)); items.forEach(m=>{ if(all)sel.delete(m.id); else sel.add(m.id); }); rerenderCal(); };
     foot.appendChild(selAll);
+    // ---- Bulk triage for the loose-photo piles: selected-count + one-tap Mark sorted / Reject ----
+    if(opts.newGroup||opts.sortedGroup){
+      const cnt=el('span','bulkcount');
+      const markb=el('button','btn-set');                 // Needs sorting → Mark sorted · Sorted pile → back to Needs sorting
+      const rejb=el('button','btn-set danger');
+      updBulk=function(){ const k=inGroup().length; cnt.textContent=k?(k+' selected'):'';
+        const has=k>0; markb.style.display=has?'':'none'; rejb.style.display=has?'':'none';
+        markb.textContent=opts.newGroup?('✓ Mark '+k+' sorted'):('↩ Back to Needs sorting ('+k+')');
+        rejb.textContent='🗑 Reject '+k; };
+      markb.onclick=()=>{ const chosen=inGroup(); if(!chosen.length){toast('Tick photos first.');return;}
+        if(opts.newGroup){ chosen.forEach(m=>{m.sorted=true;m._ut=Date.now();}); clearChosen(chosen); commit(); rerenderCal(); toast(chosen.length+' marked sorted ✓'); }
+        else { chosen.forEach(m=>{delete m.sorted;m._ut=Date.now();}); clearChosen(chosen); commit(); rerenderCal(); toast(chosen.length+' back in Needs sorting'); } };
+      rejb.onclick=async()=>{ const chosen=inGroup(); if(!chosen.length){toast('Tick photos first.');return;}
+        if(chosen.length>10 && !await uiConfirm('Reject '+chosen.length+' photos? They move to Rejected (not deleted) and won’t be offered for posts. You can restore them anytime.',{title:'Reject '+chosen.length+'?',confirmText:'Reject',danger:true}))return;
+        poolSetStatus(chosen.map(m=>m.id),'rejected'); clearChosen(chosen); commit(); rerenderCal(); toast(chosen.length+' moved to Rejected'); };
+      foot.appendChild(cnt); foot.appendChild(markb); foot.appendChild(rejb); updBulk();
+    }
     // Secondary actions live behind ONE ⋯ button — same handlers, out of the way. (Needs sorting
     // keeps ＋ New job visible: filing photos is that group's whole job.)
     const secondary=[];
@@ -7446,7 +7464,8 @@ function socLibrary(v){
     const manualMap={}; avail.forEach(m=>{ if(m.cgroup){ (manualMap[m.cgroup]=manualMap[m.cgroup]||[]).push(m); } });
     const rest=avail.filter(m=>!m.cgroup);
     const located=rest.filter(hasLoc);
-    const noloc=rest.filter(m=>!hasLoc(m));
+    const noloc=rest.filter(m=>!hasLoc(m)&&!m.sorted);        // the "Needs sorting" nag
+    const sortedLoose=rest.filter(m=>!hasLoc(m)&&m.sorted);   // cleared from Needs sorting, kept + still usable
     const groupDone=(its)=>{ var ph=its.filter(m=>!isVidItem(m)); return ph.length>0&&ph.every(m=>m.stage); }; // every photo tagged
     /* ============ THE FILING SYSTEM — a fixed, predictable order ============
        TIER 1 (top):    ✅ Ready for the AI — you titled it AND tagged every photo. Complete; the AI builds from these.
@@ -7507,8 +7526,15 @@ function socLibrary(v){
       renderGroupBody(dN,noloc,{newGroup:true,moveToContent:(POOL_SRC!=='main'),perCell:function(cell,m){const add=el('button','addtojob','📍 Add to a job');add.onclick=(e)=>{e.stopPropagation();openJobPicker(m);};cell.appendChild(add);}});
       needGroup={key:'needsort', label:'Needs sorting', kind:'needsort', items:noloc, star:0, node:dN};
     }
-    const allGroups=(needGroup?[needGroup]:[]).concat(_tiered); // unsorted pile FIRST (easy to find), then jobs
-    const grpIcon=g=> g.kind==='named'?'📁' : g.kind==='needsort'?'🗂️' : '📍';
+    let sortedGroup=null;
+    if(sortedLoose.length){
+      const dS=el('details','jobgroup');applyGroupOpen(dS,'sortedloose', false);
+      dS.appendChild(el('summary','jobsum',`✓ Sorted · ${sortedLoose.length} cleared from Needs sorting — still usable for posts`));
+      renderGroupBody(dS,sortedLoose,{sortedGroup:true});
+      sortedGroup={key:'sortedloose', label:'Sorted', kind:'sorted', items:sortedLoose, star:0, node:dS};
+    }
+    const allGroups=(needGroup?[needGroup]:[]).concat(sortedGroup?[sortedGroup]:[]).concat(_tiered); // unsorted pile FIRST, then Sorted, then jobs
+    const grpIcon=g=> g.kind==='named'?'📁' : g.kind==='needsort'?'🗂️' : g.kind==='sorted'?'✓' : '📍';
     // a cover tile for one job (Gallery view) — its first photo + label + count
     const makeTile=function(g){
       const t=el('button','exptile');
@@ -7525,13 +7551,13 @@ function socLibrary(v){
         _covs.forEach(function(m){ const c=el('div','gcell'); const im=el('img'); im.addEventListener('load',()=>im.style.display='block'); if(VTHUMB[m.id])im.src=VTHUMB[m.id]; else thumbInto(im,m.id); c.appendChild(im); mg.appendChild(c); });
         cover.appendChild(mg);
       }
-      cover.appendChild(el('span','kindpill', g.kind==='named'?'titled':g.kind==='needsort'?'needs sorting':'location'));
+      cover.appendChild(el('span','kindpill', g.kind==='named'?'titled':g.kind==='needsort'?'needs sorting':g.kind==='sorted'?'sorted':'location'));
       cover.appendChild(el('span','cntbadge', String(_its.length)));
       if(g.star)cover.appendChild(el('span','expstar','★'));
       if(_its.some(isVidItem))cover.appendChild(el('span','poolplay','▶'));
       t.appendChild(cover);
       const meta=el('div','exptile-meta');
-      meta.appendChild(el('div','t',esc(g.kind==='needsort'?'Needs sorting':g.label)));
+      meta.appendChild(el('div','t',esc(g.kind==='needsort'?'Needs sorting':g.kind==='sorted'?'Sorted':g.label)));
       const _n=(g.items||[]).length;
       meta.appendChild(el('div','s',_n+' photo'+(_n===1?'':'s')));
       t.appendChild(meta);
@@ -7556,6 +7582,7 @@ function socLibrary(v){
     } else {
       // LIST view — the unsorted pile FIRST (loose / no-GPS photos are easy to find), then the filing tiers
       if(needGroup){ const nh=el('div','');nh.style.cssText='margin:4px 0 4px;font-weight:800;font-size:12.5px;color:var(--ink2)';nh.textContent='🗂️ Needs sorting — loose photos with no location';poolCard.appendChild(nh); poolCard.appendChild(needGroup.node); }
+      if(sortedGroup){ const sh=el('div','');sh.style.cssText='margin:10px 0 4px;font-weight:800;font-size:12.5px;color:var(--ink2)';sh.textContent='✓ Sorted — cleared from Needs sorting';poolCard.appendChild(sh); poolCard.appendChild(sortedGroup.node); }
       const TIER_LABEL={1:'✅ Ready',2:'🔧 In progress',3:'🆕 New'};const TIER_TIP={1:'Titled + every photo tagged — the AI builds from these',2:'Finish the title or the tags',3:'Just came in — newest at the bottom'};
       let _lastTier=null, _anyOpen=false;
       _tiered.forEach(function(g){
@@ -7564,7 +7591,7 @@ function socLibrary(v){
       });
       if(_tiered.length&&!_anyOpen)_tiered[0].node.open=true; // first load: open the top group only
     }
-    if(!_tiered.length&&!noloc.length)poolCard.appendChild(el('p','muted', POOL_KIND==='videos'?'No videos here.':POOL_KIND==='photos'?'No photos here.':'Nothing here.'));
+    if(!_tiered.length&&!noloc.length&&!sortedLoose.length)poolCard.appendChild(el('p','muted', POOL_KIND==='videos'?'No videos here.':POOL_KIND==='photos'?'No photos here.':'Nothing here.'));
   }else{
     const grid=el('div','poolgrid');
     avail.forEach(m=>grid.appendChild(buildCell(m)));
@@ -7636,6 +7663,36 @@ function socLibrary(v){
       rgrid.appendChild(cell);
     });
     rbody.appendChild(rgrid);rc.appendChild(rbody);v.appendChild(rc);
+  }
+
+  // ---- REJECTED (trash) → restore or delete forever; never offered for posts/drafts ----
+  const rejectedItems=socPool().filter(m=>m.status==='rejected').sort((a,b)=>(b._ut||0)-(a._ut||0));
+  if(rejectedItems.length){
+    const xc=el('details','card pad');xc.style.marginTop='12px';
+    const xsum=el('summary','seoacc-sum');xsum.innerHTML=`<div class="chip">🗑</div><div class="seoacc-tt"><h3>Rejected</h3><small>${rejectedItems.length}</small></div><span class="seoacc-ar">▾</span>`;
+    xc.appendChild(xsum);
+    const xbody=el('div','seoacc-body');
+    const xbar=el('div','rcactions');
+    xbar.appendChild(el('span','muted','Hidden from posts. Restore any with one tap — nothing here is deleted.'));
+    const restoreAll=el('button','btn-set','↩ Restore all');
+    restoreAll.onclick=async()=>{ if(!await uiConfirm('Restore all '+rejectedItems.length+' rejected photos back to Your content?',{title:'Restore all?',confirmText:'Restore'}))return; poolSetStatus(rejectedItems.map(m=>m.id),'available'); commit(); rerenderCal(); toast('Restored to Your content ✓'); };
+    xbar.appendChild(restoreAll);
+    xbody.appendChild(xbar);
+    const xgrid=el('div','poolgrid');
+    rejectedItems.slice(0,80).forEach(m=>{
+      const isVid=/\.(mp4|mov|m4v|webm)$/i.test(m.name||'')||/^video\//.test(m.type||'');
+      const cell=el('div','poolcell');
+      const img=el('img','poolimg');const ph=el('span','poolph',isVid?'🎬':'🖼️');
+      img.addEventListener('load',()=>{img.style.display='block';ph.style.display='none';});
+      if(VTHUMB[m.id])img.src=VTHUMB[m.id];else if(m.driveThumb){img.onerror=()=>{img.onerror=null;thumbInto(img,m.id);};img.src=m.driveThumb;}else thumbInto(img,m.id);
+      cell.appendChild(img);cell.appendChild(ph);
+      const rb=el('button','reusebtn','↩ Restore');
+      rb.onclick=(e)=>{e.stopPropagation();poolSetStatus([m.id],'available');commit();toast('Restored ✓');rerenderCal();};
+      cell.appendChild(rb);
+      cell.onclick=()=>openMediaPreview(m.id,m.name);
+      xgrid.appendChild(cell);
+    });
+    xbody.appendChild(xgrid);xc.appendChild(xbody);v.appendChild(xc);
   }
 
   // ---- POSTS: drafts + waiting queue (posted ones move to "Recently posted") ----

@@ -1083,3 +1083,4 @@ input[type="date"].cmp-in,input[type="time"].cmp-in{-webkit-appearance:none;appe
 .medcell .medcrop.need{background:var(--orange,#f15a24);color:#fff}
 .medcell .medcrop.done{background:rgba(19,115,51,.92);color:#fff}
 .medcell.needcrop{outline:3px solid var(--orange,#f15a24);outline-offset:-3px}
+.bulkcount{font-size:12px;font-weight:800;color:var(--ink2,#6b7380);align-self:center;margin:0 2px}
