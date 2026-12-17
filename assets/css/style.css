@@ -641,7 +641,8 @@ details.jobgroup.done>summary{background:var(--green-soft)}
 .rcrolebadge.after{background:var(--orange)}
 .rcthumb.missing{border:2px solid #e23b3b}
 .rcthumb.missing img{opacity:.4}
-.rcmiss{position:absolute;left:0;right:0;bottom:0;text-align:center;font-size:10px;font-weight:800;color:#fff;background:#e23b3b;padding:2px 0}
+.rcmiss{position:absolute;left:0;right:0;bottom:0;text-align:center;font-size:10px;font-weight:800;color:#fff;background:#e23b3b;padding:2px 0;z-index:1}
+.rcthumb.missing .rcrolebadge{bottom:16px;z-index:2}
 .btn-set.done-btn,.btn-set.primary.done-btn{background:var(--green);color:#fff;font-weight:800;padding:10px 16px}
 .done-btn:hover{filter:brightness(1.05)}
 .btn-set[disabled]{opacity:.5;cursor:default}
@@ -717,7 +718,7 @@ details.jobgroup.done>summary{background:var(--green-soft)}
 .cmp-checklist ul{margin:0;padding-left:18px}
 .cmp-checklist li{margin:2px 0}
 .btn-set.blocked,.btn-set.primary.blocked{opacity:.45;cursor:not-allowed;filter:grayscale(.35)}
-.pcbadge{position:absolute;top:6px;left:6px;background:var(--red,#cf3b3b);color:#fff;font-size:11px;font-weight:800;padding:2px 7px;border-radius:999px;z-index:3;box-shadow:0 1px 3px #0005}
+.pcbadge{position:absolute;bottom:6px;left:6px;background:var(--red,#cf3b3b);color:#fff;font-size:11px;font-weight:800;padding:2px 7px;border-radius:999px;z-index:4;box-shadow:0 1px 3px #0005}
 .postcard.needsfix .pcimg{box-shadow:inset 0 0 0 2px var(--red,#cf3b3b)}
 .medcell .medcover{position:absolute;top:4px;left:30px;z-index:5;min-width:22px;height:22px;border-radius:11px;background:rgba(17,21,27,.72);color:#fff;border:0;font-size:12px;font-weight:800;cursor:pointer;padding:0 5px;line-height:22px;box-shadow:0 1px 3px #0006}
 .medcell .medcover:hover{background:var(--orange,#f15a24)}
@@ -871,7 +872,7 @@ input[type="date"].cmp-in,input[type="time"].cmp-in{-webkit-appearance:none;appe
 @media(max-width:760px){
   .calslots{grid-template-columns:1fr}
   .readycard{flex-direction:column}
-  .rcimg{width:100%;height:160px}
+  .rcimg{width:100%;max-width:220px;aspect-ratio:4/5;height:auto}
   .cmp-row{grid-template-columns:1fr}
 }
 

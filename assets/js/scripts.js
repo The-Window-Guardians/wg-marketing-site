@@ -2355,7 +2355,7 @@ function openContentAudit(){
   b.appendChild(rf);
   // ↩ Switching social accounts: send every already-posted post back to the Ready-to-post queue so the
   //    whole back catalogue can be re-published to a NEW Instagram/Facebook. Keeps photos + captions.
-  var postedN=socPosts().filter(function(p){return p.status==='posted';}).length;
+  var postedN=socPosts().filter(function(p){return p.status==='posted'&&!p.trashedAt;}).length;
   var qf=el('div','cmp-field');qf.style.marginTop='12px';
   if(postedN>0){
     qf.innerHTML='<label>↩ New social account — re-queue posted</label><p class="muted">Send all <b>'+postedN+'</b> already-posted post'+(postedN>1?'s':'')+' back to the <b>Ready-to-post queue</b> so they can be published again to a new Instagram/Facebook account. Keeps every photo, video, and caption, and re-enables “Send to GoHighLevel.”</p>';
@@ -3604,7 +3604,7 @@ function postIssues(p){
   if(photos.length && photos[0].role==='before')out.push('First photo is a BEFORE — lead with the finished look');
   if(photos.length && photos.every(function(m){return m.role==='before';}))out.push('Every photo is a BEFORE — add an AFTER');
   var bad=photos.filter(function(m){return is45Sync(m)===false;}).length;
-  if(bad)out.push(bad+' photo'+(bad>1?'s':'')+' not cropped to 4:5');
+  if(bad)out.push(bad+' photo'+(bad>1?'s':'')+' not cropped for the feed (4:5, 1:1, or 9:16)');
   if(media.length>20)out.push('Too many photos — '+media.length+' (Instagram allows 20)');
   return out;
 }
@@ -3825,6 +3825,7 @@ function mergeProg(remoteProg,sinceTs){
     });
     slice.deletedIds=tomb;                                          // carry the merged tombstones forward (so deletes stick + sync)
     if(Array.isArray(L.brainSrc))slice.brainSrc=L.brainSrc;        // brain syncs via its OWN record — never let a state merge wipe it from memory
+    if(Array.isArray(slice.activity)&&slice.activity.length>200){ slice.activity=slice.activity.slice().sort(function(a,b){return (b.at||0)-(a.at||0);}).slice(0,200); } // bound the shared activity log at union time so the state doc can't grow without limit
     merged[pid]=slice;
   });
   // keep any program that exists only locally (e.g. a new program added before sync)
@@ -4177,10 +4178,14 @@ function trashCard(){
 function sweepTrash(){
   try{
     if(!ST||!Array.isArray(ST.posts))return;
+    // Don't let a stale/offline device purge from its own view alone — wait until we've pulled cloud
+    // state at least once this session, so a restore another device made isn't permanently dropped.
+    if(window.WG_FB_READY && typeof WG_AUTH!=='undefined' && WG_AUTH && WG_AUTH.currentUser && !_fbSync.appliedAt) return false;
     var cut=Date.now()-30*864e5, dead=[];
     socPosts().forEach(function(p){ if(p&&p.trashedAt&&p.trashedAt<cut)dead.push(p); });
     if(!dead.length)return;
-    dead.forEach(function(p){ try{poolReleaseForPost(p);}catch(e){} tombstoneIds(p.id); });
+    if(!ST.deletedIds||typeof ST.deletedIds!=='object')ST.deletedIds={};
+    dead.forEach(function(p){ try{poolReleaseForPost(p);}catch(e){} ST.deletedIds[p.id]=p.trashedAt||Date.now(); }); // tombstone stamped with the trash time, so a later cross-device restore (_ut > trashedAt) out-ranks it
     var ids=new Set(dead.map(function(p){return p.id;}));
     ST.posts=socPosts().filter(function(p){return !ids.has(p.id);});
     commit();
@@ -4428,7 +4433,7 @@ function viewProgressBoard(v){
     +'<div class="prgrow"><span>✅ '+done+' done</span><span>🔨 '+doing+' going</span><span>⬜ '+(tot-done-doing)+' to do</span></div>';
   grid.appendChild(c1);
   var posts=Array.isArray(soc.posts)?soc.posts:[];
-  var postedAll=posts.filter(function(p){return p.status==='posted';}).length, approved=posts.filter(function(p){return p.status==='approved';}).length, drafts=posts.filter(function(p){return p.status==='draft';}).length;
+  var postedAll=posts.filter(function(p){return p.status==='posted'&&!p.trashedAt;}).length, approved=posts.filter(function(p){return p.status==='approved'&&!p.trashedAt;}).length, drafts=posts.filter(function(p){return p.status==='draft'&&!p.trashedAt;}).length;
   var c2=el('div','card pad');
   c2.innerHTML='<div class="sec-title"><div class="chip" style="background:var(--orange-soft)">📣</div><div><h3>Social Posting</h3><small>Goal: 5 posts/week, any day</small></div></div>'
     +'<div class="prgrow3"><div><b>'+approved+'</b><span>ready to post</span></div><div><b>'+drafts+'</b><span>drafts</span></div><div><b>'+postedAll+'</b><span>posted</span></div></div>';
@@ -7130,7 +7135,7 @@ let CAL_FILTER='all';
 /* Ruth's ready-to-post pool */
 function ruthQueue(v){
   const ready=socPosts().filter(p=>p.status==='approved'&&!p.trashedAt).sort((a,b)=>(a.date||'~').localeCompare(b.date||'~'));
-  const posted=socPosts().filter(p=>p.status==='posted').length;
+  const posted=socPosts().filter(p=>p.status==='posted'&&!p.trashedAt).length;
   const q=el('div','card pad');
   q.innerHTML=`<div class="sec-title"><div class="chip">📤</div><div><h3>Ready to post</h3><small><b>${ready.length}</b> waiting to post${posted?` · <b>${posted}</b> posted ✓`:''}</small></div></div>
     <p class="muted" style="font-size:12.5px;margin:2px 0 6px">Copy → post → ✅ Mark as posted.</p>`;
@@ -7173,8 +7178,8 @@ function lazyView(elm,fn){
 function actionCenterCard(){
   var soc=(S.prog&&S.prog.social)||{}, seo=(S.prog&&S.prog.seo)||{};
   var posts=Array.isArray(soc.posts)?soc.posts:[];
-  var toApprove=posts.filter(function(p){ return p.status==='draft' && (typeof postReady==='function'?postReady(p):true); });
-  var inQueue=posts.filter(function(p){ return p.status==='approved'; }).length;
+  var toApprove=posts.filter(function(p){ return !p.trashedAt && p.status==='draft' && (typeof postReady==='function'?postReady(p):true); });
+  var inQueue=posts.filter(function(p){ return !p.trashedAt && p.status==='approved'; }).length;
   var blogs=Array.isArray(seo.blogs)?seo.blogs:[];
   var unreadNotes=blogs.filter(function(b){ return b&&b.builderNote&&(b.builderNote||'').trim()&&!b.noteSeen; }).length;
   var rows=[];
@@ -7770,7 +7775,7 @@ function socLibrary(v){
   }
 
   // ---- POSTS: drafts + waiting queue (posted ones move to "Recently posted") ----
-  if(!window._wgTrashSwept){window._wgTrashSwept=1;try{sweepTrash();}catch(e){}}
+  if(!window._wgTrashSwept){try{if(sweepTrash()!==false)window._wgTrashSwept=1;}catch(e){}}
   const active=socPosts().filter(p=>p.status!=='posted'&&!p.trashedAt);
   const byNewest=(a,b)=>((b._ct||_tsFromId(b.id)||b._ut||0)-(a._ct||_tsFromId(a.id)||a._ut||0)); // newest first — stable order, not the random array/merge order
   const fbDrafts=active.filter(p=>p.status==='draft'&&p.platform!=='li').sort(byNewest);
@@ -8002,7 +8007,7 @@ function readyCard(p){
   return card;
 }
 function bumpPostsKpi(){ // keep the "Posts published" KPI in step with posted count
-  const posted=socPosts().filter(p=>p.status==='posted').length;
+  const posted=socPosts().filter(p=>p.status==='posted'&&!p.trashedAt).length;
   if(ST.kpis&&typeof ST.kpis.posts==='number'&&posted>ST.kpis.posts){ST.kpis.posts=posted;commit()}
 }
 /* this-week posting status, clocked on the Social dashboard home */
@@ -8079,21 +8084,21 @@ async function cropPending(p){
    Returns true (yes, or exempt video), false (definitely not 4:5), or null (aspect not measured yet). */
 function is45Sync(m){
   if(!m||cropIsVid(m)) return true;
-  if(m.cropped) return m.cropAspect==='4:5';   // a 1:1 or 9:16 tool-crop is NOT 4:5
+  if(m.cropped) return true;                    // any tool-crop (4:5 / 1:1 / 9:16) is a valid feed crop
   var ar=_CROPAR[m.id];
   if(ar==null) return null;                    // not decoded yet → unknown
-  return cropIs45(ar);                          // a naturally-4:5 source counts as 4:5
+  return cropIsStd(ar);                         // a natural feed-size source (4:5/1:1/9:16) counts
 }
-/* Authoritative async 4:5 gate for Approve — decodes natural aspect for any uncropped photo.
-   Lenient on unreadable photos (same as cropPending) so an offline photo never hard-blocks. */
+/* Async feed-crop gate — decodes natural aspect for any uncropped photo. Accepts 4:5/1:1/9:16
+   (same ratios the cropper offers and cropPending accepts); lenient on unreadable photos. */
 async function notAll45(p){
   var arr=postMedia(p)||[];
   for(var i=0;i<arr.length;i++){ var m=arr[i];
     if(!m||cropIsVid(m)) continue;
-    if(m.cropped){ if(m.cropAspect!=='4:5') return true; continue; }
+    if(m.cropped) continue;                      // any baked feed crop is fine
     var ar=await cropAspect(m.id);
     if(ar==null) continue;
-    if(!cropIs45(ar)) return true;
+    if(!cropIsStd(ar)) return true;
   }
   return false;
 }
@@ -8244,10 +8249,10 @@ function openComposer(idOrPost,isNew){
   box.innerHTML=`<div class="cmp-head"><h3>${isNew?'New post':'Edit post'} · Week ${p.week}</h3><button class="cmp-x" id="cmpX">✕</button></div><div class="cmp-body" id="cmpBody"></div>`;
   ov.appendChild(box);document.body.appendChild(ov);
   // per-session state: activity-log (created/edited) + the live pre-publish checklist
-  var _logKind=isNew?'created':'edited', _logged=false, _dirty=false;
+  var _logKind=isNew?'created':'edited', _logged=false, _dirty=false, _pub=false;
   var refreshChecklist=function(){};   // becomes real once the Approve button exists (below)
   // auto-save the in-progress post so closing/leaving never loses your typing — it comes back in "Your posts" drafts
-  function composerSaveDraft(){ try{ if(p && p.status!=='posted'){ var has=(p.caption||'').trim()||(Array.isArray(p.media)&&p.media.length)||(p.jobNote||'').trim()||(p.hashtags||'').trim(); if(has){ if(!p.status)p.status='draft'; savePost(p); if(_dirty&&!_logged){ _logged=true; try{ logActivity(_logKind+' a '+(p.status==='approved'?'post':'draft')+(p.town?' · '+p.town:'')); }catch(e){} } } } }catch(e){} }
+  function composerSaveDraft(){ try{ if(p && p.status!=='posted'){ var has=(p.caption||'').trim()||(Array.isArray(p.media)&&p.media.length)||(p.jobNote||'').trim()||(p.hashtags||'').trim(); if(has){ if(!p.status)p.status='draft'; if(_dirty||!postById(p.id)){ savePost(p); } if(_dirty&&!_logged){ _logged=true; try{ logActivity(_logKind+' a '+(p.status==='approved'?'post':'draft')+(p.town?' · '+p.town:'')); }catch(e){} } } } }catch(e){} }
   let _draftT=null; function scheduleDraft(){ _dirty=true; if(p)p._ut=Date.now(); clearTimeout(_draftT); _draftT=setTimeout(composerSaveDraft,1500); try{refreshChecklist();}catch(e){} } // bump _ut NOW so a mid-edit cloud snapshot can't revert you; debounced save survives navigation/refresh; _dirty gates the 'edited' log to real changes only
   function composerClose(){ clearTimeout(_draftT); composerSaveDraft(); closeComposer(); }
   // The post window NEVER closes from tapping outside — you're typing in here, and an accidental
@@ -8482,13 +8487,19 @@ function openComposer(idOrPost,isNew){
   const save=el('button','btn-set','Save draft');save.onclick=async()=>{if(await cropPending(p)){toast('Crop every photo to 4:5, 1:1, or 9:16 first.');return;}const wasAppr=(p.status==='approved');p.status=p.status==='posted'?'posted':(wasAppr?'approved':'draft');if(wasAppr){save.disabled=true;toast('Saving + syncing photos…');try{await pTimeout(publishPostMedia(p),90000,'photo sync');}catch(e){save.disabled=false;toast('Photo sync was slow — saved as draft. Try Approve again. '+((e&&e.message)||''));}}savePost(p);closeComposer();rerenderCal();toast('Saved')};
   const appr=el('button','btn-set primary',p.status==='approved'?'✓ Approved — save':'Approve & send to queue');
   appr.onclick=async()=>{
-    if(appr.disabled)return;
+    if(appr.disabled||_pub)return;
+    if(p.status==='approved'){ // editing an already-approved post → persist + re-sync and KEEP it approved; don't re-run the new-draft gates (a legacy post may trip a newer rule it can't satisfy without re-cropping)
+      if(await cropPending(p)){toast('Crop every photo for the feed (4:5, 1:1, or 9:16) first.');return}
+      const _l=appr.textContent; appr.disabled=true; _pub=true; appr.textContent='⏳ Saving…';
+      try{ await pTimeout(publishPostMedia(p),90000,'photo sync'); }
+      catch(e){ _pub=false; appr.disabled=false; appr.textContent=_l; toast('Photo sync was slow — try again. '+((e&&e.message)||'')); return; }
+      _pub=false; savePost(p); closeComposer(); rerenderCal(); toast('Saved'); return;
+    }
     const g=postGaps(p);if(g.length){toast('Add '+g.join(', ')+' before approving');return}
     const _iss=postIssues(p);if(_iss.length){toast('Fix first: '+_iss[0]);return}
-    if(await cropPending(p)){toast('Crop every photo to 4:5, 1:1, or 9:16 first.');return}
-    if(await notAll45(p)){toast('Crop every photo to 4:5 before approving.');return}
-    const _aplbl=appr.textContent; appr.disabled=true; appr.textContent='⏳ Working…'; toast('Sharing photos to the team…');
-    const reEnable=()=>{ appr.disabled=false; appr.textContent=_aplbl; }; // guarantee the button never stays frozen
+    if(await cropPending(p)){toast('Crop every photo for the feed (4:5, 1:1, or 9:16) first.');return}
+    const _aplbl=appr.textContent; appr.disabled=true; _pub=true; appr.textContent='⏳ Working…'; toast('Sharing photos to the team…');
+    const reEnable=()=>{ _pub=false; appr.disabled=false; appr.textContent=_aplbl; }; // guarantee the button never stays frozen
     let r=null;
     try{ r=await pTimeout(publishPostMedia(p),45000,'photo sync'); }
     catch(e){ reEnable(); toast('Couldn’t sync the photos ('+((e&&e.message)||'timed out')+'). Try again, or remove a problem photo and re-approve.'); return; }
@@ -8500,7 +8511,7 @@ function openComposer(idOrPost,isNew){
         toast(allVid?'This post is video-only — video can’t sync to Ruth yet. Add a photo too, or send the video to her another way.':'None of the photos reached the cloud (not synced). Re-add them from your content, then approve.');
         return;
       }
-      p.status='approved';logActivity('approved a post'+(p.town?' · '+p.town:''));savePost(p);captureApprovedExample(p);closeComposer();rerenderCal();
+      p.status='approved';_pub=false;logActivity('approved a post'+(p.town?' · '+p.town:''));savePost(p);captureApprovedExample(p);closeComposer();rerenderCal();
       if(failed.length){ const v=failed.filter(f=>f.skipReason==='video').length, o=failed.length-v;
         toast('⚠ Approved — but '+[v?(v+' video'+(v>1?'s':'')):'',o?(o+' photo'+(o>1?'s':'')):''].filter(Boolean).join(' + ')+' won’t reach Ruth'+(v?' (video can’t sync)':'')+'. Fix it and re-approve.');
       } else toast('Approved → posting queue ✓');
@@ -8513,7 +8524,7 @@ function openComposer(idOrPost,isNew){
     var iss=(typeof postIssues==='function')?postIssues(p):[];
     if(!iss.length){ chk.className='cmp-checklist ok'; chk.textContent='✓ Ready to approve'; }
     else { chk.className='cmp-checklist bad'; chk.innerHTML='<h4>Fix before approving</h4><ul>'+iss.map(function(s){return '<li>'+esc(s)+'</li>';}).join('')+'</ul>'; }
-    if(p.status!=='approved'){ appr.disabled=(iss.length>0); appr.classList.toggle('blocked',iss.length>0); }
+    if(p.status!=='approved'){ appr.disabled=(iss.length>0)||_pub; appr.classList.toggle('blocked',iss.length>0); }
   };
   refreshChecklist();
   // 💼 Make LinkedIn version — spin off a separate LinkedIn post that reuses these exact photos (no re-download)
