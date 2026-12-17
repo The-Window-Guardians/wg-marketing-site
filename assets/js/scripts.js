@@ -3761,8 +3761,11 @@ function _mergeById(remoteArr,localArr,sinceTs,isMedia,tomb){
     }
     if(isMedia && typeof poolSynced==='function' && !poolSynced(l)){ out.push(l); idx[l.id]=out.length-1; return; } // device-only photo not yet on the backbone → never drop
     if(/^spt_([a-z]+_\d+|[rm]\d+)$/.test(l.id)){ out.push(l); idx[l.id]=out.length-1; return; } // deterministic SEO seed task → never drop (self-heals + keeps status)
-    var ts=Math.max(recCt(l), (typeof l._ut==='number'?l._ut:0));   // newest of create OR edit time
-    if(ts===0 || ts>=(sinceTs-120000)){ out.push(l); idx[l.id]=out.length-1; }   // truly new/recently-edited local → keep; older + remote-absent = deleted remotely → drop
+    // KEEP every local-only record. A record is removed ONLY via an explicit tombstone
+    // (deadOf / deletedIds, handled above) — never inferred from "missing in this snapshot".
+    // That old inference silently culled drafts that simply hadn't synced to a stale tab/device
+    // yet, which is what collapsed the draft count (the 13→4 data loss).
+    out.push(l); idx[l.id]=out.length-1;
   });
   return out;
 }
@@ -3862,8 +3865,10 @@ async function fbSyncPull(){
 /* The company brain (brochure/website digests) is BIG, so it lives in its own cloud record —
    keeping the main state doc small so it never hits Firestore's 1MB limit and saves reliably. */
 function fbBrainRef(){return WG_DB.collection('workspaces').doc('wg').collection('state').doc('brain');}
+// a copy of a prog object with the bulky brainSrc stripped out of each slice (that syncs separately)
+function _progLiteOf(p){ var out={}; Object.keys(p||{}).forEach(function(pid){ var sl=p[pid]||{},c={}; Object.keys(sl).forEach(function(k){ if(k!=='brainSrc')c[k]=sl[k]; }); out[pid]=c; }); return out; }
 // a copy of S.prog with the bulky brainSrc stripped out (that syncs separately)
-function progLite(){ var p=S.prog||{},out={}; Object.keys(p).forEach(function(pid){ var sl=p[pid]||{},c={}; Object.keys(sl).forEach(function(k){ if(k!=='brainSrc')c[k]=sl[k]; }); out[pid]=c; }); return out; }
+function progLite(){ return _progLiteOf(S.prog||{}); }
 var _brainT=null;
 function fbBrainSave(){
   if(!_fbSync.on||_fbSync.applying||!window.WG_FB_READY||!WG_AUTH.currentUser)return;
@@ -3877,8 +3882,16 @@ function fbBrainSave(){
 function fbStateSave(){
   if(!_fbSync.on||_fbSync.applying||!window.WG_FB_READY||!WG_AUTH.currentUser)return;
   clearTimeout(_fbSync.t);
-  _fbSync.t=setTimeout(function(){ try{ _fbSync.lastSavedAt=Date.now(); _fbSync.appliedAt=_fbSync.lastSavedAt;
-    fbStateRef().set({prog:progLite(),users:S.users,updatedAt:_fbSync.lastSavedAt,by:(WG_AUTH.currentUser&&WG_AUTH.currentUser.email)||''})
+  _fbSync.t=setTimeout(async function(){ try{
+    // HARDENING vs stale-tab clobber: fold whatever is on the cloud RIGHT NOW into the payload we
+    // write, so a tab that missed a remote change (backgrounded/throttled) can't overwrite newer
+    // drafts with its own stale subset. Pure union for the WRITE only — mergeProg does not mutate
+    // S.prog/ST and _mergeById never drops a local-only record — so the shared doc only ever grows
+    // toward the true union, never shrinks. The composer/editor is untouched. Read failure → write local.
+    var writeProg=progLite();
+    try{ var snap=await fbStateRef().get(); if(snap&&snap.exists&&snap.data()&&snap.data().prog){ writeProg=_progLiteOf(mergeProg(snap.data().prog,_fbSync.appliedAt||0)); } }catch(e){}
+    _fbSync.lastSavedAt=Date.now(); _fbSync.appliedAt=_fbSync.lastSavedAt;
+    fbStateRef().set({prog:writeProg,users:S.users,updatedAt:_fbSync.lastSavedAt,by:(WG_AUTH.currentUser&&WG_AUTH.currentUser.email)||''})
       .catch(function(e){ try{toast('⚠️ Changes didn’t sync ('+((e&&e.code)||e)+') — saved on this device; check your connection.');}catch(_){} }); }catch(e){} },400);
 }
 /* ---- Handoff PHOTOS that sync to the teammate: compress to Full-HD WebP @80%, store
