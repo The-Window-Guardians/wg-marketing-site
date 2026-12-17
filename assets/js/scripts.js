@@ -7726,7 +7726,8 @@ function socLibrary(v){
     bw.onclick=async()=>{ const old=bw.textContent; bw.disabled=true; bw.textContent='🪄 Building…'; try{ await buildMyWeek(); }catch(e){ toast('Build hit a snag — try again.'); } finally { bw.disabled=false; bw.textContent=old; } }; // finally: the button ALWAYS returns from "Building…", even if something inside throws
     postsCard.insertBefore(bw, postsCard.querySelector('.sec-title').nextSibling);
   }
-  v.appendChild(postsCard);
+  // "Your posts" sits directly ABOVE "Your content" so drafts are front-and-center (not buried at the bottom)
+  if(poolCard && poolCard.parentNode===v){ v.insertBefore(postsCard, poolCard); } else { v.appendChild(postsCard); }
   v.appendChild(contentHealthCard());
   v.appendChild(activityCard());
 }
