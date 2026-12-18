@@ -1347,7 +1347,7 @@ async function loadFFmpeg(){
 async function transcodeToH264(blob,onProgress){
   var ff=await loadFFmpeg();
   var fetchFile=window.FFmpegUtil.fetchFile;
-  var t=Date.now().toString(36);
+  var t=Date.now().toString(36)+Math.random().toString(36).slice(2,8); // + random: keep MEMFS temp names unique even when a transcode and a poster-grab start in the same ms
   var inN='in_'+t+(/webm/i.test(blob.type)?'.webm':/mp4/i.test(blob.type)?'.mp4':'.mov');
   var outN='out_'+t+'.mp4';
   var ph=null;
@@ -1884,7 +1884,9 @@ async function poolAddFiles(fileList,folder){
             // its own HEVC natively, so this is the ONE place a thumbnail is guaranteed to work; a
             // desktop can't decode HEVC and would show a blank tile forever. Store it in the cloud
             // so every device gets a picture even before the clip is playable there.
-            try{ const _p=await videoThumb(rec.blob||raw); if(_p){ VTHUMB[rec.id]=_p; thumbCachePut(rec.id,_p); storeGridThumb(rec.id,_p); } }catch(_t){}
+            var _p=null; try{ _p=await videoThumb(rec.blob||raw); }catch(_t){}
+            if(_p){ VTHUMB[rec.id]=_p; try{thumbCachePut(rec.id,_p)}catch(e){} try{storeGridThumb(rec.id,_p)}catch(e){} }
+            else { try{ queueDesktopPoster(rec.id); }catch(_q){} } // desktop HEVC: <video> can't decode → ffmpeg fallback (serialized + persisted)
             // publish to the public bucket so the TEAM gets it (not just this device).
             // Through the global gate: without it a 6-wide batch fires 6 huge uploads at once,
             // saturates the connection and strands them — the #1 cause of videos that never appear.
@@ -2024,7 +2026,7 @@ async function ffmpegPoster(blob){
     if(/Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent||'')) return null;
     var ff=await loadFFmpeg();
     var fetchFile=window.FFmpegUtil.fetchFile;
-    var t=Date.now().toString(36);
+    var t=Date.now().toString(36)+Math.random().toString(36).slice(2,8); // + random: two ffmpegPoster calls in the same ms (upload + backfill) must not share MEMFS temp names
     var inN='pin_'+t+(/webm/i.test(blob.type)?'.webm':/mp4/i.test(blob.type)?'.mp4':'.mov');
     var outN='pout_'+t+'.jpg';
     await ff.writeFile(inN, await fetchFile(blob));
@@ -2035,6 +2037,32 @@ async function ffmpegPoster(blob){
     var jb=new Blob([data.buffer||data],{type:'image/jpeg'});
     return await new Promise(function(res){ var fr=new FileReader(); fr.onload=function(){res(fr.result)}; fr.onerror=function(){res(null)}; fr.readAsDataURL(jb); });
   }catch(e){ return null; }
+}
+/* DESKTOP upload poster fallback: when <video>+<canvas> can't decode a freshly-uploaded clip
+   (iPhone-shot HEVC opened on a Windows/Mac desktop), decode ONE frame with ffmpeg.wasm instead and
+   persist it to the shared cloud (storeGridThumb → _thumbsRef), so the grid shows a real picture
+   immediately AND after a clean reload — fixing the "⚠ no preview" tiles for desktop-uploaded video.
+   Serialized through _posterChain: the single ffmpeg.wasm instance can't run two exec()s at once, and
+   uploads run several workers in parallel, so without this they'd collide. */
+var _posterChain=Promise.resolve();
+function queueDesktopPoster(id){
+  _posterChain=_posterChain.then(async function(){
+    try{
+      if(!id)return;
+      if(VTHUMB[id])return;                                                     // a poster already arrived (e.g. backfill won the race)
+      if(/Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent||''))return; // phones decode HEVC natively; the heavy wasm isn't worth it there
+      var rec=null; try{ rec=await fileGet(id); }catch(e){}                     // pull the just-uploaded original from IndexedDB only when it's this item's turn
+      var blob=rec&&rec.blob; if(!blob)return;                                  // → one clip in memory at a time, not the whole batch
+      var poster=await ffmpegPoster(blob);                                      // ffmpeg's own H.265 decoder — works where the <video> tag fails
+      if(!poster)return;
+      VTHUMB[id]=poster; try{thumbCachePut(id,poster)}catch(e){}
+      try{ await storeGridThumb(id,poster); }catch(e){}                         // permanent cloud thumb → survives reload + shows on every device
+      var it=(typeof socPool==='function')?socPool().find(function(x){return x&&x.id===id;}):null;
+      if(it&&!it._vidThumb){ it._vidThumb=true; it._ut=Date.now(); try{commit();}catch(e){} } // sync the "has a poster" flag so backfill skips it
+      if(typeof render==='function')render();                                   // swap the "⚠ no preview" tile for the real frame
+    }catch(e){}
+  });
+  return _posterChain;
 }
 /* THUMBNAIL REPAIR for videos already in the library. Nothing ever generated a poster for videos
    (uploads skipped it and cloudThumbBackfill deliberately excludes them), which is why so many
@@ -3780,7 +3808,7 @@ function commit(){if(typeof stampCts==='function')stampCts();Store.save(S);publi
    The session (S.uid / S.role / S.view) stays local to each device.
    Media stays in Google Drive; only records sync here.
    ============================================================ */
-var _fbSync={on:false,unsub:null,applying:false,t:null,lastSavedAt:0,appliedAt:0};
+var _fbSync={on:false,unsub:null,applying:false,t:null,lastSavedAt:0,appliedAt:0,rev:0,savedRev:0,writing:false,err:null,retryT:null};
 function fbStateRef(){return WG_DB.collection('workspaces').doc('wg').collection('state').doc('main');}
 /* Pull a creation timestamp (ms) out of an id like p_1700000000000_ab3 / ba_… / hf_….
    Returns 0 when the id carries no parseable decimal ms (e.g. base36 pf_/blog_ ids). */
@@ -3875,6 +3903,11 @@ async function fbSyncStart(){
     if(remoteState){ fbApplyRemote(remoteState); }
     else { _fbSync.lastSavedAt=Date.now(); _fbSync.appliedAt=_fbSync.lastSavedAt; await ref.set({prog:progLite(),users:S.users,updatedAt:_fbSync.lastSavedAt,by:(WG_AUTH.currentUser.email||'')}); }
     _fbSync.on=true;
+    // RECONCILE: the merge above keeps any local-only record (e.g. a draft whose prior-session write
+    // never landed) in memory, but nothing has pushed it back to the cloud yet — and with rev===savedRev
+    // the pill would wrongly read "Synced". Schedule one union-write so those records actually reach
+    // Firestore this session (idempotent; _mergeById/mergeProg only ever grow the shared doc).
+    if(remoteState){ _fbSync.rev=(_fbSync.rev||0)+1; try{scheduleStateWrite();}catch(e){} }
     // ── load the company brain from its OWN record (+ migrate any legacy brain that was embedded in the old state doc) ──
     try{
       var brainDoc=null; try{ var bd=await fbBrainRef().get(); if(bd.exists)brainDoc=bd.data(); }catch(e){}
@@ -3933,21 +3966,52 @@ function fbBrainSave(){
       .catch(function(e){ try{toast('⚠️ Brain didn’t save to the cloud ('+((e&&e.code)||e)+') — it’s safe on this device.');}catch(_){} });
   }catch(e){} },700);
 }
+/* STATE-DOC SAVE — write-confirmed. Every commit() bumps _fbSync.rev ("a change is owed"); a write
+   only advances _fbSync.savedRev once the SERVER acknowledges the set(). The pill reads these two
+   counters, so "● Synced" means the server really has your latest change — not merely that the live
+   listener is attached (the old bug: it showed Synced while a write was still pending or dropped).
+   Key hardening vs the reported data loss: we NEVER silently drop a write. The old guard returned
+   outright when a remote snapshot was mid-apply (_fbSync.applying), so a draft saved in that instant
+   never reached Firestore. Now that case reschedules instead, and the owed change is tracked until it
+   lands. */
 function fbStateSave(){
-  if(!_fbSync.on||_fbSync.applying||!window.WG_FB_READY||!WG_AUTH.currentUser)return;
-  clearTimeout(_fbSync.t);
-  _fbSync.t=setTimeout(async function(){ try{
+  if(!_fbSync.on||!window.WG_FB_READY||!WG_AUTH.currentUser)return;   // not live-syncing → local-only (pill shows off/connecting)
+  _fbSync.rev=(_fbSync.rev||0)+1;                                     // a change is now owed to the cloud
+  if(_fbSync.err)_fbSync.err=null;                                    // a fresh change supersedes a prior failure — we're trying again
+  try{ if(typeof syncPillRefresh==='function')syncPillRefresh(); }catch(e){} // show "Saving…" the instant a change is owed
+  scheduleStateWrite();
+}
+function scheduleStateWrite(){ clearTimeout(_fbSync.t); _fbSync.t=setTimeout(runStateWrite,400); } // debounce bursts of edits
+async function runStateWrite(){
+  if(_fbSync.writing)return;                                           // a write is in flight; it reschedules itself if rev advanced
+  if(!_fbSync.on||!window.WG_FB_READY||!WG_AUTH.currentUser)return;
+  if(_fbSync.applying){ scheduleStateWrite(); return; }               // mid-merge → wait, never DROP the write (this was the data-loss bug)
+  if((_fbSync.savedRev||0)===(_fbSync.rev||0))return;                 // nothing owed
+  var startRev=_fbSync.rev||0;
+  _fbSync.writing=true; try{ if(typeof syncPillRefresh==='function')syncPillRefresh(); }catch(e){}
+  try{
     // HARDENING vs stale-tab clobber: fold whatever is on the cloud RIGHT NOW into the payload we
     // write, so a tab that missed a remote change (backgrounded/throttled) can't overwrite newer
     // drafts with its own stale subset. Pure union for the WRITE only — mergeProg does not mutate
     // S.prog/ST and _mergeById never drops a local-only record — so the shared doc only ever grows
     // toward the true union, never shrinks. The composer/editor is untouched. Read failure → write local.
     var writeProg=progLite();
-    try{ var snap=await fbStateRef().get(); if(snap&&snap.exists&&snap.data()&&snap.data().prog){ writeProg=_progLiteOf(mergeProg(snap.data().prog,_fbSync.appliedAt||0)); } }catch(e){}
+    try{ var snap=await pTimeout(fbStateRef().get(),15000,'read'); if(snap&&snap.exists&&snap.data()&&snap.data().prog){ writeProg=_progLiteOf(mergeProg(snap.data().prog,_fbSync.appliedAt||0)); } }catch(e){} // bounded: a hung read must never leave _fbSync.writing stuck (falls back to the local union)
     _fbSync.lastSavedAt=Date.now(); _fbSync.appliedAt=_fbSync.lastSavedAt;
-    fbStateRef().set({prog:writeProg,users:S.users,updatedAt:_fbSync.lastSavedAt,by:(WG_AUTH.currentUser&&WG_AUTH.currentUser.email)||''})
-      .catch(function(e){ try{toast('⚠️ Changes didn’t sync ('+((e&&e.code)||e)+') — saved on this device; check your connection.');}catch(_){} }); }catch(e){} },400);
+    await pTimeout(fbStateRef().set({prog:writeProg,users:S.users,updatedAt:_fbSync.lastSavedAt,by:(WG_AUTH.currentUser&&WG_AUTH.currentUser.email)||''}),20000,'sync'); // resolves only when the SERVER has the write
+    _fbSync.savedRev=startRev;                                        // everything up to startRev is acknowledged
+    _fbSync.err=null; _fbSync.writing=false;
+    if((_fbSync.rev||0)!==_fbSync.savedRev){ scheduleStateWrite(); }  // edits arrived DURING the write → flush them too
+  }catch(e){
+    _fbSync.writing=false;
+    _fbSync.err=(e&&e.code)||(e&&e.message)||'error';
+    try{toast('⚠️ Changes didn’t sync ('+_fbSync.err+') — saved on this device. Tap “⚠ Not saved” to retry.');}catch(_){}
+    clearTimeout(_fbSync.retryT); _fbSync.retryT=setTimeout(scheduleStateWrite,5000); // auto-retry; the pill also offers a manual retry
+  }
+  try{ if(typeof syncPillRefresh==='function')syncPillRefresh(); }catch(e){}
 }
+/* Manual retry from the top-bar pill when a write failed (offline, rules hiccup, timeout). */
+function syncRetryNow(){ if(_fbSync)_fbSync.err=null; clearTimeout(_fbSync.retryT); scheduleStateWrite(); try{ if(typeof syncPillRefresh==='function')syncPillRefresh(); }catch(e){} }
 /* ---- Handoff PHOTOS that sync to the teammate: compress to Full-HD WebP @80%, store
    each as its own small Firestore doc (well under the 1MB doc limit). Free; no Storage. ---- */
 /* Does THIS browser actually encode WebP? iOS Safari historically does NOT — it
@@ -6399,7 +6463,7 @@ function viewSettings(v){
     <div class="setrow"><span>Go-live</span><b>Thursday, June 4 2026</b></div>
     <div class="setrow"><span>Cadence</span><b>Weekly · Tuesdays · 12 weeks</b></div>
     <div class="setrow"><span>Overall progress</span><b>${overallPct('all')}% complete</b></div>
-    <div class="setrow"><span>Sync status</span>${syncStatusBadge()}</div>`;
+    <div class="setrow"><span>Sync status</span><span id="setSyncBadge">${syncStatusBadge()}</span></div>`;
   v.appendChild(proj);
 
   const sync=el('div','card pad');sync.style.marginBottom='16px';
@@ -8795,9 +8859,21 @@ function enforceAccess(){
 }
 /* live sync state — used by the Settings row + the top-bar pill so the team can TRUST
    that their work is shared (not stuck local). */
-function syncState(){ if(!window.WG_FB_READY||!(WG_AUTH&&WG_AUTH.currentUser))return 'off'; return (_fbSync&&_fbSync.on)?'on':'mid'; }
+/* live sync state — now write-aware, so the team can TRUST that "Synced" means the SERVER has
+   their latest change, not merely that the listener is attached:
+   off = local only · mid = connecting · saving = change owed / write in flight · error = last write
+   failed (retrying) · on = connected AND everything acknowledged by the server. */
+function syncState(){
+  if(!window.WG_FB_READY||!(WG_AUTH&&WG_AUTH.currentUser))return 'off';
+  if(!(_fbSync&&_fbSync.on))return 'mid';
+  if(_fbSync.err)return 'error';                                              // last write failed, not yet recovered
+  if(_fbSync.writing||((_fbSync.savedRev||0)!==(_fbSync.rev||0)))return 'saving'; // owed or in flight — NOT yet confirmed
+  return 'on';
+}
 function syncStatusBadge(){ const s=syncState();
   return s==='on' ? '<span class="syncbadge on">● Live — synced to the team</span>'
+    : s==='saving' ? '<span class="syncbadge saving">● Saving…</span>'
+    : s==='error' ? '<span class="syncbadge err">⚠ Not saved — retrying (safe on this device)</span>'
     : s==='mid' ? '<span class="syncbadge mid">● Connecting…</span>'
     : '<span class="syncbadge off">● Local only on this device</span>'; }
 function ensureSyncPill(){
@@ -8805,8 +8881,16 @@ function ensureSyncPill(){
   let p=document.getElementById('tbSync');
   if(!window.WG_FB_READY||!(WG_AUTH&&WG_AUTH.currentUser)){ if(p)p.remove(); return; }
   if(!p){ p=el('span','tb-sync'); p.id='tbSync'; const before=document.getElementById('btnPw')||document.getElementById('btnLogout')||document.getElementById('btnReset'); bar.insertBefore(p,before||null); }
-  const on=syncState()==='on'; p.className='tb-sync '+(on?'on':'mid'); p.title=on?'Your work is shared with the team in real time':'Connecting to the team…'; p.textContent=on?'● Synced':'● Connecting';
+  const s=syncState();
+  p.className='tb-sync '+(s==='on'?'on':s==='saving'?'saving':s==='error'?'err':'mid');
+  if(s==='on'){ p.textContent='● Synced'; p.title='Saved — your work is shared with the team in real time'; p.style.cursor=''; p.onclick=null; }
+  else if(s==='saving'){ p.textContent='● Saving…'; p.title='Saving your latest change to the team…'; p.style.cursor=''; p.onclick=null; }
+  else if(s==='error'){ p.textContent='⚠ Not saved — retry'; p.title='Your last change didn’t reach the cloud (it’s safe on this device). Tap to retry now.'; p.style.cursor='pointer'; p.onclick=function(){ try{syncRetryNow()}catch(e){} }; }
+  else { p.textContent='● Connecting'; p.title='Connecting to the team…'; p.style.cursor=''; p.onclick=null; }
 }
+/* Push the current sync state to both the top-bar pill and the Settings "Sync status" row without
+   a full re-render, so "Saving…"→"Synced"/"Not saved" updates the moment a write resolves. */
+function syncPillRefresh(){ try{ ensureSyncPill(); }catch(e){} try{ var b=document.getElementById('setSyncBadge'); if(b)b.innerHTML=syncStatusBadge(); }catch(e){} }
 function ensureLogoutBtn(){
   const bar=document.querySelector('.topbar'); if(!bar)return;
   let b=document.getElementById('btnLogout');
