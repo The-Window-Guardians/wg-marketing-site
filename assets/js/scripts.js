@@ -1407,9 +1407,9 @@ async function mountVideoPlayer(body, relax, ov, pm, nm, localBlob){
       if(!href){ var drv=pm.driveId||(typeof socPool==='function'?(socPool().find(function(x){return x.id===pm.id;})||{}).driveId:null); // Drive original
         if(drv && typeof gdGetToken==='function'){ var tok=await gdGetToken(true); if(tok){ var r=await fetch('https://www.googleapis.com/drive/v3/files/'+drv+'?alt=media',{headers:{Authorization:'Bearer '+tok}}); if(r.ok){ var b=await r.blob(); href=URL.createObjectURL(b); revoke=href; } } } }
     }catch(e){}
-    if(!href)href=primary;                                             // last resort: whatever is playing (may be the 720p proxy)
+    if(!href && primary && primary!==pm.previewUrl)href=primary;       // last resort ONLY if it isn't the 720p proxy — never hand the proxy back as "the original"
     dl.disabled=false; dl.textContent=_l;
-    if(!href){ toast('Couldn’t reach the original — open the app on the device that recorded it.'); return; }
+    if(!href){ toast('Couldn’t reach the full-quality original on this device — open the app where the clip was recorded (on wifi) so it finishes uploading.'); return; }
     var a=document.createElement('a'); a.href=href; a.download=nm||'video'; a.style.display='none'; document.body.appendChild(a); a.click();
     setTimeout(function(){ try{ a.remove(); if(revoke)URL.revokeObjectURL(revoke); }catch(e){} },20000);
   };
@@ -7850,7 +7850,7 @@ async function gatherPostFiles(arr){
       if(isVid){
         const _pm=socPool().find(x=>x.id===m.id)||{};
         const vurl=m.videoUrl||_pm.videoUrl;   // R2 public bucket = the FULL-QUALITY ORIGINAL (never the 720p previewUrl proxy) → any device can pull it
-        if(vurl){ try{ const b=await (await fetch(vurl)).blob(); files.push(new File([b], m.name||'video.mp4', {type:b.type||'video/mp4'})); continue; }catch(e){} }
+        if(vurl){ try{ const r=await pTimeout(fetch(vurl),240000,'video'); if(r.ok){ const b=await r.blob(); files.push(new File([b], m.name||'video.mp4', {type:b.type||'video/mp4'})); continue; } }catch(e){} } // r.ok so a stale/deleted R2 object (404/5xx) falls through to Drive instead of saving the error body as a .mp4; timeout so a stalled pull can't wedge the button
         const drv=m.driveId||_pm.driveId;       // Drive-synced video with no R2 copy → pull the ORIGINAL straight from Drive (non-interactive token here; the Download-video button prompts if needed)
         if(drv && typeof gdGetToken==='function'){ try{ const tok=await gdGetToken(false); if(tok){ const r=await fetch('https://www.googleapis.com/drive/v3/files/'+drv+'?alt=media',{headers:{Authorization:'Bearer '+tok}}); if(r.ok){ const b=await r.blob(); files.push(new File([b], m.name||'video.mp4', {type:b.type||'video/mp4'})); continue; } } }catch(e){} }
         vid++; continue;                                              // not on R2, not reachable in Drive, no local copy → only on the original device
@@ -7948,13 +7948,9 @@ async function downloadPostVideo(p,btn){
     try{ await navigator.share({files:files,title:'Window Guardians'}); toast(['Sent '+files.length+' file'+(files.length>1?'s':'')+' to your share sheet'].concat(tail()).join(' · ')); return; }catch(e){ if(e&&e.name==='AbortError')return; }
   }
   if(files.length===1){ dlOne(files[0],files[0].name); toast(['Downloaded '+files[0].name].concat(tail()).join(' · ')); return; }
-  if(btn){ btn.disabled=true; btn.textContent='Zipping '+files.length+'…'; }
-  try{
-    var tw=((p.town||'').replace(/[^a-z0-9]+/gi,'_').replace(/^_+|_+$/g,''))||'post';
-    var entries=files.map(function(f,i){ return {name:(i+1<10?'0':'')+(i+1)+'_'+f.name, blob:f}; });
-    var zip=await buildZip(entries); dlOne(zip,'WG_'+tw+'_video_'+files.length+'files.zip');
-    toast(['Downloaded the video + cover ('+files.length+' files) as a zip — double-click to open'].concat(tail()).join(' · '));
-  }catch(e){ for(var i=0;i<files.length;i++){ dlOne(files[i],files[i].name); await new Promise(function(r){setTimeout(r,700);}); } toast(['Saving '+files.length+' files'].concat(tail()).join(' · ')); }
+  // More than one file (video + cover): download each DIRECTLY — never STORE-zip a raw video (zip doesn't compress it and buffers the whole thing again → OOM risk on a big clip). Chrome may ask to allow multiple downloads once.
+  for(var i=0;i<files.length;i++){ dlOne(files[i],files[i].name); await new Promise(function(r){setTimeout(r,800);}); }
+  toast(['Downloaded '+files.length+' files (video + cover) — if the browser asks, tap “Allow”'].concat(tail()).join(' · '));
   if(btn){ btn.disabled=false; btn.textContent=_l; }
 }
 function readyCard(p){
@@ -7987,13 +7983,13 @@ function readyCard(p){
   const dlb=el('button','btn-set',mm.length>1?('⬇ Save / share '+mm.length+' '+_mn+'s'):(hasVid?'⬇ Save / share':'⬇ Save / share photo'));
   // Pre-load the photos the moment Ruth's finger lands on the button, so the native share sheet
   // (which needs the live tap) can fire with ALL photos at once instead of just the first.
-  let _shareReady=null; const startPrep=()=>{ if(!_shareReady)_shareReady=gatherPostFiles(postMedia(p)); };
+  let _shareReady=null; const startPrep=()=>{ if(!hasVid && !_shareReady)_shareReady=gatherPostFiles(postMedia(p)); }; // photo posts: warm the share sheet on press. video posts: wait for the real click — don't pull a big original on an accidental press
   dlb.addEventListener('touchstart',startPrep,{passive:true});
   dlb.addEventListener('pointerdown',startPrep);
   dlb.onclick=async()=>{
     startPrep();
     dlb.disabled=true; const _lbl=dlb.textContent; dlb.textContent=hasVid?'Preparing…':'Preparing photos…';
-    let res; try{ res=await _shareReady; }catch(e){ res={files:[],miss:(postMedia(p)||[]).length,vid:0}; }
+    let res; try{ res=await (_shareReady||gatherPostFiles(postMedia(p))); }catch(e){ res={files:[],miss:(postMedia(p)||[]).length,vid:0}; }
     dlb.disabled=false; dlb.textContent=_lbl;
     const files=res.files||[], miss=res.miss||0, vid=res.vid||0;
     if(!files.length){
@@ -8133,7 +8129,7 @@ function cropR(key){ var f=CROP_RATIOS.find(function(x){return x.key===key;}); r
 function cropIsStd(ar){ return CROP_RATIOS.some(function(x){ return Math.abs(ar-x.r)<=0.02; }); } // natural aspect already one of the 3 feed sizes?
 function cropIs45(ar){ return Math.abs(ar-0.8)<=0.015; } // already 4:5 → no need to auto-open the cropper
 var _CROPAR={};        // media id -> natural aspect ratio (w/h), cached so gates/tiles don't re-decode
-function cropIsVid(m){ return m && (/\.(mp4|mov|m4v|webm)$/i.test(m.name||'') || /^video\//.test(m.type||'')); }
+function cropIsVid(m){ return m && (m.skipReason==='video' || !!m.videoUrl || /\.(mp4|mov|m4v|webm)$/i.test(m.name||'') || /^video\//.test(m.type||'')); } // post media carry no `type`, so also catch a video by its failed-upload flag or its R2 videoUrl — matches the gatherPostFiles/publishPostMedia detectors (skipReason/videoUrl are video-only, never set on a photo)
 function cropBlobToDataUrl(blob){ return new Promise(function(res){ try{ var fr=new FileReader(); fr.onload=function(){res(fr.result)}; fr.onerror=function(){res(null)}; fr.readAsDataURL(blob); }catch(e){ res(null); } }); }
 // best source for an id: local original blob -> cloud full (R2 imgUrl) -> in-memory thumb -> any
 async function cropSrcFor(id){
