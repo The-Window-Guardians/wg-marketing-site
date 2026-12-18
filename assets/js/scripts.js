@@ -1398,7 +1398,21 @@ async function mountVideoPlayer(body, relax, ov, pm, nm, localBlob){
   var vid=document.createElement('video'); vid.className='mprev-media'; vid.controls=true; vid.playsInline=true; vid.autoplay=true; if(primary)vid.src=primary;
   if(!primary)vid.style.display='none';
   wrap.appendChild(vid);
-  var dl=el('button','btn-set','⬇ Download original'); dl.onclick=function(){ var a=document.createElement('a'); a.href=pm.videoUrl||primary; a.download=nm||'video'; a.click(); };
+  var dl=el('button','btn-set','⬇ Download original');
+  dl.onclick=async function(){
+    var _l=dl.textContent; dl.disabled=true; dl.textContent='Preparing…';
+    var href=pm.videoUrl||null, revoke=null;                           // R2 videoUrl = the full-quality original
+    try{
+      if(!href){ var rec=await fileGet(pm.id); if(rec&&rec.blob){ href=URL.createObjectURL(rec.blob); revoke=href; } }   // local original
+      if(!href){ var drv=pm.driveId||(typeof socPool==='function'?(socPool().find(function(x){return x.id===pm.id;})||{}).driveId:null); // Drive original
+        if(drv && typeof gdGetToken==='function'){ var tok=await gdGetToken(true); if(tok){ var r=await fetch('https://www.googleapis.com/drive/v3/files/'+drv+'?alt=media',{headers:{Authorization:'Bearer '+tok}}); if(r.ok){ var b=await r.blob(); href=URL.createObjectURL(b); revoke=href; } } } }
+    }catch(e){}
+    if(!href)href=primary;                                             // last resort: whatever is playing (may be the 720p proxy)
+    dl.disabled=false; dl.textContent=_l;
+    if(!href){ toast('Couldn’t reach the original — open the app on the device that recorded it.'); return; }
+    var a=document.createElement('a'); a.href=href; a.download=nm||'video'; a.style.display='none'; document.body.appendChild(a); a.click();
+    setTimeout(function(){ try{ a.remove(); if(revoke)URL.revokeObjectURL(revoke); }catch(e){} },20000);
+  };
   if(known){ vid.onloadeddata=relax; wrap.appendChild(dl); relax(); return; }
   var handled=false;
   var offerConvert=async function(){
@@ -7834,9 +7848,12 @@ async function gatherPostFiles(arr){
       const rec=await fileGet(m.id);
       if(rec&&rec.blob){ files.push(new File([rec.blob], rec.name||m.name||(isVid?'video.mp4':'photo.jpg'), {type:rec.blob.type||(isVid?'video/mp4':'image/jpeg')})); continue; }
       if(isVid){
-        const vurl=m.videoUrl||(socPool().find(x=>x.id===m.id)||{}).videoUrl;   // published to the public bucket → any device can pull it
+        const _pm=socPool().find(x=>x.id===m.id)||{};
+        const vurl=m.videoUrl||_pm.videoUrl;   // R2 public bucket = the FULL-QUALITY ORIGINAL (never the 720p previewUrl proxy) → any device can pull it
         if(vurl){ try{ const b=await (await fetch(vurl)).blob(); files.push(new File([b], m.name||'video.mp4', {type:b.type||'video/mp4'})); continue; }catch(e){} }
-        vid++; continue;                                              // not published anywhere → only on the original device
+        const drv=m.driveId||_pm.driveId;       // Drive-synced video with no R2 copy → pull the ORIGINAL straight from Drive (non-interactive token here; the Download-video button prompts if needed)
+        if(drv && typeof gdGetToken==='function'){ try{ const tok=await gdGetToken(false); if(tok){ const r=await fetch('https://www.googleapis.com/drive/v3/files/'+drv+'?alt=media',{headers:{Authorization:'Bearer '+tok}}); if(r.ok){ const b=await r.blob(); files.push(new File([b], m.name||'video.mp4', {type:b.type||'video/mp4'})); continue; } } }catch(e){} }
+        vid++; continue;                                              // not on R2, not reachable in Drive, no local copy → only on the original device
       }
       const c=await cloudFileGet(m.id,{full:true});   // the real photo, never a 560px preview record
       if(c&&c.dataUrl){ const b=await (await fetch(c.dataUrl)).blob(); files.push(new File([b], c.name||m.name||'photo.jpg', {type:b.type||'image/jpeg'})); if(c.isThumb)lowres++; }
@@ -7908,6 +7925,38 @@ async function downloadMediaItems(items,btn){
   }catch(e){ for(var i=0;i<files.length;i++){ dlOne(files[i],files[i].name); await new Promise(function(r){ setTimeout(r,700); }); } toast(['Saving '+files.length+' photos'].concat(tail()).join(' · ')); }
   if(btn){ btn.disabled=false; btn.textContent=_lbl; }
 }
+/* Dedicated "Download video" for Ruth's queue + the post preview: pulls the FULL-QUALITY ORIGINAL
+   video(s) — R2 videoUrl or the Google-Drive original, never the 720p preview proxy — PLUS any cover
+   photo(s) on the post, so a video post exports cleanly in one tap. Prompts for Drive access when a
+   video lives only in Drive. Phone → native share sheet; desktop → the file, or a zip if more than one. */
+async function downloadPostVideo(p,btn){
+  var media=postMedia(p);
+  var vids=media.filter(function(m){ return m&&cropIsVid(m); });
+  if(!vids.length){ toast('No video on this post'); return; }
+  var pm=function(id){ return (typeof socPool==='function'?socPool().find(function(x){return x.id===id;}):null)||{}; };
+  var _l=btn?btn.textContent:''; if(btn){ btn.disabled=true; btn.textContent='Preparing video…'; }
+  var needDrive=vids.some(function(m){ return !(m.videoUrl||pm(m.id).videoUrl) && (m.driveId||pm(m.id).driveId); }); // a Drive-only video → make sure we hold a token so the original is reachable
+  if(needDrive && typeof gdGetToken==='function'){ try{ await gdGetToken(true); }catch(e){} }
+  var res; try{ res=await gatherPostFiles(media); }catch(e){ res={files:[],miss:media.length,vid:0}; } // returns video ORIGINALS + cover photos, in post order
+  if(btn){ btn.disabled=false; btn.textContent=_l; }
+  var files=res.files||[], miss=res.miss||0, vmiss=res.vid||0;
+  if(!files.length){ toast(vmiss?'The video hasn’t finished uploading from the phone that recorded it. Open the app there on wifi, give it a minute, then try again.':'Nothing synced to this device yet — refresh, wait ~10s, then try again.'); return; }
+  var dlOne=function(blob,name){ var u=URL.createObjectURL(blob); var a=document.createElement('a'); a.href=u; a.download=name||'file'; a.style.display='none'; document.body.appendChild(a); a.click(); setTimeout(function(){ try{a.remove();URL.revokeObjectURL(u);}catch(e){} },20000); };
+  var tail=function(){ var t=[]; if(vmiss)t.push(vmiss+' video not uploaded yet'); if(miss)t.push(miss+' not synced'); return t; };
+  var coarse=false; try{ coarse=!!(window.matchMedia&&window.matchMedia('(pointer:coarse)').matches); }catch(e){}
+  if(coarse && navigator.canShare && navigator.canShare({files:files})){ // phone: Save to Photos / send straight into IG/FB
+    try{ await navigator.share({files:files,title:'Window Guardians'}); toast(['Sent '+files.length+' file'+(files.length>1?'s':'')+' to your share sheet'].concat(tail()).join(' · ')); return; }catch(e){ if(e&&e.name==='AbortError')return; }
+  }
+  if(files.length===1){ dlOne(files[0],files[0].name); toast(['Downloaded '+files[0].name].concat(tail()).join(' · ')); return; }
+  if(btn){ btn.disabled=true; btn.textContent='Zipping '+files.length+'…'; }
+  try{
+    var tw=((p.town||'').replace(/[^a-z0-9]+/gi,'_').replace(/^_+|_+$/g,''))||'post';
+    var entries=files.map(function(f,i){ return {name:(i+1<10?'0':'')+(i+1)+'_'+f.name, blob:f}; });
+    var zip=await buildZip(entries); dlOne(zip,'WG_'+tw+'_video_'+files.length+'files.zip');
+    toast(['Downloaded the video + cover ('+files.length+' files) as a zip — double-click to open'].concat(tail()).join(' · '));
+  }catch(e){ for(var i=0;i<files.length;i++){ dlOne(files[i],files[i].name); await new Promise(function(r){setTimeout(r,700);}); } toast(['Saving '+files.length+' files'].concat(tail()).join(' · ')); }
+  if(btn){ btn.disabled=false; btn.textContent=_l; }
+}
 function readyCard(p){
   const pl=pillar(p.pillar);const ty=postType(p.type);
   const card=el('div','readycard');
@@ -7923,6 +7972,7 @@ function readyCard(p){
   fillMediaRoles(p);                 // make sure Drive photos show their Before/After labels
   applyMediaOrd(p);                  // preview in the exact saved order — never regrouped by label
   const mm=postMedia(p);
+  const hasVid=mm.some(function(m){return m&&cropIsVid(m);}); const _mn=hasVid?'file':'photo'; // video post → say "file(s)"; photo-only posts keep the exact old wording
   thumbInto(card.querySelector('img'),mm[0]&&mm[0].id);
   if(mm[0]){const rcimg=card.querySelector('.rcimg');rcimg.style.cursor='pointer';rcimg.title='Tap to preview';rcimg.onclick=()=>openMediaPreview(mm[0].id,mm[0].name,mm.map(function(x){return {id:x.id,name:x.name};}));}
   // multi-media: show every photo in order with Before/After labels so Ruth posts them right
@@ -7934,7 +7984,7 @@ function readyCard(p){
     sf.appendChild(strip);body.insertBefore(sf,body.querySelector('.rcloc'));
   }
   const foot=el('div','rcactions');
-  const dlb=el('button','btn-set',mm.length>1?`⬇ Save / share ${mm.length} photos`:'⬇ Save / share photo');
+  const dlb=el('button','btn-set',mm.length>1?('⬇ Save / share '+mm.length+' '+_mn+'s'):(hasVid?'⬇ Save / share':'⬇ Save / share photo'));
   // Pre-load the photos the moment Ruth's finger lands on the button, so the native share sheet
   // (which needs the live tap) can fire with ALL photos at once instead of just the first.
   let _shareReady=null; const startPrep=()=>{ if(!_shareReady)_shareReady=gatherPostFiles(postMedia(p)); };
@@ -7942,40 +7992,44 @@ function readyCard(p){
   dlb.addEventListener('pointerdown',startPrep);
   dlb.onclick=async()=>{
     startPrep();
-    dlb.disabled=true; const _lbl=dlb.textContent; dlb.textContent='Preparing photos…';
+    dlb.disabled=true; const _lbl=dlb.textContent; dlb.textContent=hasVid?'Preparing…':'Preparing photos…';
     let res; try{ res=await _shareReady; }catch(e){ res={files:[],miss:(postMedia(p)||[]).length,vid:0}; }
     dlb.disabled=false; dlb.textContent=_lbl;
     const files=res.files||[], miss=res.miss||0, vid=res.vid||0;
     if(!files.length){
-      toast(vid&&!miss ? 'This post only has a video — send it by text or AirDrop. Video can’t sync through the app.'
-                       : 'These photos haven’t synced to this device yet. Refresh the page, wait about 10 seconds, then tap Save / share again.');
+      toast(vid&&!miss ? 'Tap 🎬 Download video for the clip — it’ll ask for Google Drive access if the video lives there.'
+                       : 'These haven’t synced to this device yet. Refresh the page, wait about 10 seconds, then tap Save / share again.');
       return;
     }
-    const tail=()=>{ const t=[]; if(vid)t.push(vid+' video — send by text/AirDrop'); if(miss)t.push(miss+' not synced yet — refresh & retry'); return t; };
+    const tail=()=>{ const t=[]; if(vid)t.push(vid+' video — use 🎬 Download video'); if(miss)t.push(miss+' not synced yet — refresh & retry'); return t; };
     const dlOne=(blob,name)=>{const u=URL.createObjectURL(blob);const a=document.createElement('a');a.href=u;a.download=name||'photo';a.style.display='none';document.body.appendChild(a);a.click();setTimeout(function(){try{a.remove();URL.revokeObjectURL(u);}catch(e){}},20000);};
     // PHONE / tablet: native share sheet sends every photo at once → Save to Photos, or straight into Instagram / Facebook.
     let coarse=false; try{ coarse=!!(window.matchMedia&&window.matchMedia('(pointer:coarse)').matches); }catch(e){}
     if(coarse && navigator.canShare && navigator.canShare({files})){
       try{
         await navigator.share({files:files, title:'Window Guardians'});
-        toast(['Sent '+files.length+' photo'+(files.length>1?'s':'')+' to your share sheet'].concat(tail()).join(' · ')); return;
+        toast(['Sent '+files.length+' '+_mn+(files.length>1?'s':'')+' to your share sheet'].concat(tail()).join(' · ')); return;
       }catch(e){ if(e&&e.name==='AbortError')return; } // closed the share sheet → stop
     }
-    // DESKTOP: one photo → download it; many → bundle into a single .zip so the browser never blocks "multiple downloads".
-    if(files.length===1){ dlOne(files[0],files[0].name); toast(['Downloaded the photo'].concat(tail()).join(' · ')); return; }
-    var zname='WG_post_photos.zip';
-    try{ var tw=((typeof effectiveTown==='function'?effectiveTown(p):'')||p.town||'').replace(/[^a-z0-9]+/gi,'_').replace(/^_+|_+$/g,''); zname='WG_'+(tw||'post')+'_'+files.length+'photos.zip'; }catch(e){}
-    dlb.disabled=true; dlb.textContent='Zipping '+files.length+' photos…';
+    // DESKTOP: one file → download it; many → bundle into a single .zip so the browser never blocks "multiple downloads".
+    if(files.length===1){ dlOne(files[0],files[0].name); toast(['Downloaded the '+_mn].concat(tail()).join(' · ')); return; }
+    var zname='WG_post_'+_mn+'s.zip';
+    try{ var tw=((typeof effectiveTown==='function'?effectiveTown(p):'')||p.town||'').replace(/[^a-z0-9]+/gi,'_').replace(/^_+|_+$/g,''); zname='WG_'+(tw||'post')+'_'+files.length+_mn+'s.zip'; }catch(e){}
+    dlb.disabled=true; dlb.textContent='Zipping '+files.length+' '+_mn+'s…';
     try{
       var entries=files.map(function(f,i){ return {name:(i+1<10?'0':'')+(i+1)+'_'+f.name, blob:f}; }); // numbered = posts in order + unique names
       var zip=await buildZip(entries); dlOne(zip,zname);
-      toast(['Downloaded a zip of '+files.length+' photos — open it (double-click) to get them all'].concat(tail()).join(' · '));
+      toast(['Downloaded a zip of '+files.length+' '+_mn+'s — open it (double-click) to get them all'].concat(tail()).join(' · '));
     }catch(e){
       for(const f of files){ dlOne(f,f.name); await new Promise(r=>setTimeout(r,700)); } // last resort
-      toast(['Saving '+files.length+' photos — if the browser asks, tap “Allow”'].concat(tail()).join(' · '));
+      toast(['Saving '+files.length+' '+_mn+'s — if the browser asks, tap “Allow”'].concat(tail()).join(' · '));
     }
     dlb.disabled=false; dlb.textContent=_lbl;
   };
+  // 🎬 Download video — only on posts that contain a video: pulls the full-quality ORIGINAL clip(s) (R2 or Drive) + any cover photo
+  const vidBtn=el('button','btn-set','🎬 Download video');
+  vidBtn.title='Download the full-quality original video — plus the cover image if the post has one';
+  vidBtn.onclick=()=>downloadPostVideo(p,vidBtn);
   const done=el('button','btn-set primary done-btn','✅ Mark as posted');done.onclick=async()=>{
     const post=postById(p.id); if(!post)return;
     const missing=postMedia(post).filter(m=>m.failedToPublish);
@@ -8002,7 +8056,7 @@ function readyCard(p){
   metaBtn.onclick=async()=>{
     try{ await copyOut(((p.caption||'')+(p.hashtags?('\n\n'+p.hashtags):'')).trim(),'Caption + hashtags'); }catch(e){}
     var photos=postMedia(p).filter(function(m){return m&&!cropIsVid(m);});
-    if(!photos.length){ toast('Caption copied — but this post has no photos to zip for Meta'); return; }
+    if(!photos.length){ toast('Caption + hashtags copied. This is a video post — tap 🎬 Download video for the clip.'); return; }
     metaBtn.disabled=true; var _l=metaBtn.textContent; metaBtn.textContent='Zipping '+photos.length+' photo'+(photos.length>1?'s':'')+'…';
     var res; try{ res=await gatherPostFiles(photos); }catch(e){ res={files:[],miss:photos.length}; }
     var files=res.files||[], miss=res.miss||0;
@@ -8032,6 +8086,7 @@ function readyCard(p){
   }
   const liBtn=el('button','btn-set','💼 Open LinkedIn');liBtn.title='Copies the caption, then opens the WG LinkedIn page to paste';liBtn.onclick=()=>_copyGo('https://www.linkedin.com/company/window-guardians/');
   foot.appendChild(copyAll);foot.appendChild(dlb);
+  if(hasVid)foot.appendChild(vidBtn);
   if(p.platform!=='li')foot.appendChild(metaBtn);
   foot.appendChild(p.platform==='li'?liBtn:bs);
   const pull=el('button','btn-set','↩ Pull back to draft');
